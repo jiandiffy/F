@@ -163,7 +163,13 @@ else {
   app.on('second-instance', () => { window?.restore(); window?.focus(); });
   app.on('window-all-closed', () => app.quit());
   if (check) {
-    app.once('quit', () => rmSync(temporary, { recursive: true, force: true, maxRetries: 3 }));
+    app.once('quit', () => {
+      try { rmSync(temporary, { recursive: true, force: true, maxRetries: 3 }); }
+      catch (error) {
+        // Windows can keep Chromium's cache handles open through the quit callback.
+        console.warn('Could not remove the self-check profile:', error.code);
+      }
+    });
     delay(45000, null, { ref: false }).then(() => { console.error('Desktop check timed out'); app.exit(1); });
   }
   app.whenReady().then(start).catch(error => {

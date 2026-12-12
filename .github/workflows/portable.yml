@@ -55,23 +55,44 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends ./ui/portable/out/F-Ubuntu-24.04-amd64.deb xvfb xauth openssh-server
+          test "$(stat -c '%a %U %G' /opt/f-desktop/resources/app/runtime/node/bin/node)" = '755 root root'
+          test -z "$(find /opt/f-desktop -perm /022 -print -quit)"
           f lan status | grep -Fx 已关闭
           xvfb-run -a /opt/f-desktop/F --self-check
           bash packages/ssh/lan/tests/ubuntu-openssh.sh
-      - name: Install Windows package and check desktop and CLI
+      - name: Install Windows package
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $installer = Resolve-Path ui/portable/out/F-Windows-11-x64-Setup.exe
-          $setup = Start-Process $installer -ArgumentList '/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES','/LOG=setup.log' -Wait -PassThru
+          $setup = Start-Process $installer -ArgumentList '/VERYSILENT','/NORESTART','/SUPPRESSMSGBOXES',"/LOG=$pwd\setup.log" -PassThru
+          if (!$setup.WaitForExit(600000)) {
+            Get-Content setup.log -Tail 20
+            throw 'Windows installation timed out'
+          }
           if ($setup.ExitCode -ne 0) {
             Get-Content setup.log -Tail 40
             throw "Installer failed with exit code $($setup.ExitCode)"
           }
+      - name: Check installed Windows CLI
+        if: runner.os == 'Windows'
+        timeout-minutes: 2
+        shell: pwsh
+        run: |
           $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + $env:Path
           if ((f lan status) -ne '已关闭' -or $LASTEXITCODE -ne 0) { throw 'CLI unavailable or unexpected receiver state' }
-          $desktop = Start-Process "$env:ProgramFiles\F\F.exe" -ArgumentList '--self-check' -Wait -PassThru -RedirectStandardError desktop.log
-          Get-Content desktop.log
+      - name: Check installed Windows desktop
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          $env:ELECTRON_ENABLE_LOGGING = '1'
+          $env:ELECTRON_NO_ATTACH_CONSOLE = '1'
+          $desktop = Start-Process "$env:ProgramFiles\F\F.exe" -ArgumentList '--self-check' -PassThru -RedirectStandardError desktop.log -RedirectStandardOutput console.log
+          $done = $desktop.WaitForExit(90000)
+          Get-Content desktop.log -Tail 30
+          Get-Content console.log -Tail 10
+          if (!$done) { throw 'Desktop self-check timed out' }
           if ($desktop.ExitCode -ne 0) { throw "Desktop self-check failed with exit code $($desktop.ExitCode)" }
       - uses: actions/upload-artifact@v4
         with:

@@ -58,12 +58,14 @@ def stage(destination, desktop):
     node = Path(subprocess.check_output(["node", "-p", "process.execPath"], text=True).strip())
     bindir = destination / "runtime/node/bin"
     bindir.mkdir(parents=True)
-    shutil.copy2(node, bindir / node.name)
+    shutil.copyfile(node, bindir / node.name)
+    (bindir / node.name).chmod(0o755)
     license_file = next((folder / "LICENSE" for folder in (node.parent, node.parent.parent)
                          if (folder / "LICENSE").is_file()), None)
     if not license_file:
         raise RuntimeError("Node license missing")
-    shutil.copy2(license_file, bindir.parent / "LICENSE")
+    shutil.copyfile(license_file, bindir.parent / "LICENSE")
+    (bindir.parent / "LICENSE").chmod(0o644)
     if desktop:
         board = "ui/desktop/Resources/whiteboard"
         shutil.copytree(ROOT / board, destination / board)
@@ -96,6 +98,13 @@ def unix_cli(root, prefix, location):
           location + '/runtime/desktop/cli.mjs" "$@"\n', 0o755)
 
 
+def check_modes(target):
+    """Reject executable or resource replacement by non-owners in a system install."""
+    for file in [target, *target.rglob("*")]:
+        if file.is_symlink() or file.stat().st_mode & 0o022:
+            raise ValueError("Unsafe installation permissions: " + str(file.relative_to(target)))
+
+
 def ubuntu(root):
     target = root / "opt/f-desktop"
     desktop_app(target)
@@ -120,6 +129,7 @@ Terminal=false
 Categories=Development;Utility;
 StartupWMClass=F
 """)
+    check_modes(root)
     subprocess.run(["dpkg-deb", "--root-owner-group", "-Zxz", "-z4", "--build", str(root),
                     str(OUT / "F-Ubuntu-24.04-amd64.deb")], check=True)
 
