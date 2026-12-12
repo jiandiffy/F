@@ -30,6 +30,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
     private var currentSessionPath: String?
     private var resumableSessionPath: String?
     private var models: [AgentModel] = []
+    private weak var appConfirmation: NSWindow?
     private var modelLoginGeneration = 0
     private var thinkingLevels: [String] = []
     private var selectedModel: AgentModel?
@@ -54,7 +55,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
     var conversationDirectory: URL { boardDirectory }
     var workspaceKey: String { boardID ?? projectPath }
     var isUnused: Bool {
-        sessionPath == nil && currentChat == nil && !hasPendingWork && composer.draftText.isEmpty
+        sessionPath == nil && currentChat == nil && !hasPendingWork && composer.draftText.isEmpty && composer.attachments.isEmpty
     }
     func ownsSession(_ path: String) -> Bool {
         let canonical = PiHistory.canonicalSessionPath(path)
@@ -65,6 +66,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
     private var pendingStart: [() -> Void] = []
     private var busy = false
     private var requestFailed = false
+    private var lastModelFailure: String?
     var isProcessing: Bool { busy }
     /// 待发送队列：agent 执行中按 Enter 的 prompt 先摞在这里，一轮结束自动发下一条
     private var queue: [QueuedPrompt] = []
@@ -103,7 +105,14 @@ final class ConversationView: NSView, WKNavigationDelegate {
     var onHistoryChanged: (() -> Void)?
     var onProjectChanged: ((URL) -> Void)?
     var onRemoteLoginRequired: ((SSHConnection) -> Void)?
+    /// 把文件夹拖到输入框上时交回宿主，沿用“拖文件夹新建对话”。
+    var onFolderDrop: ((URL) -> Void)?
     var onAgentActivity: ((String, Bool) -> Void)?
+
+    /// 对话界面里的进度行：只在关键节点更新，不展示模型的内部思考文本。
+    private var activityTimer: Timer?
+    private var activityLabel: String?
+    private var activityStarted: Date?
 
     var canRestartForUpdate: Bool {
         guard relocationCloseSnapshot == nil else { return false }
@@ -122,7 +131,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
     }
 
     /// Snapshot first, verify the idle gate again, then close stdin only. Never call stop().
-    func closeIdleAgentForProjectMutation(boardDraft: String = "", timeout: TimeInterval = 8,
+    func closeIdleAgentForProjectMutation(boardDraft: ComposerDraft = ComposerDraft(), timeout: TimeInterval = 8,
                                           completion: @escaping (Result<Void, Error>) -> Void) {
         let maintenanceRoot = "/Users/fanfy/Desktop/fy/F"
         guard !ProjectMutation.contains(projectPath, in: maintenanceRoot), !ProjectMutation.contains(maintenanceRoot, in: projectPath) else {
@@ -133,7 +142,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
         }
         guard agent.isRunning else { completion(.success(())); return }
         var snapshot = updateResume(id: UUID().uuidString.lowercased(), announcement: "")
-        snapshot.boardDraft = boardDraft
+        snapshot.overlayDraft = boardDraft
         do {
             let directory = conversationDirectory.appendingPathComponent("interruptions", isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
@@ -158,6 +167,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
     /// Caller has already committed a local-folder transaction and verified no live backend.
     /// Do not call prepareProject/updateProject: those reset drafts, session or queue state.
     func relocateProject(from source: URL, to target: URL) {
+        composer.relocateFiles(from: source, to: target)
         let affected = ProjectMutation.contains(projectPath, in: source.path) ||
             (sessionPath.map { ProjectMutation.contains($0, in: source.path) } ?? false)
         guard affected, !blocksProjectMutation else { return }
@@ -181,7 +191,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
         UpdateResume(id: id, project: projectDirectory.path, session: sessionPath,
             mainDraft: composer.draftText, provider: selectedModel?.provider, model: selectedModel?.id,
             modelName: selectedModel?.name, thinking: selectedThinking, announcement: announcement, boardID: boardID,
-            interruption: interruption)
+            interruption: interruption, mainAttachments: composer.attachments)
     }
 
     /// Save before aborting; never force-kill a backend to make an update proceed.
@@ -265,7 +275,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
         }
         selectedThinking = resume.thinking; composer.setThinking(resume.thinking)
         restoringUpdateSelection = true
-        composer.draftText = resume.mainDraft
+        composer.draft = ComposerDraft(text: resume.mainDraft, attachments: resume.mainAttachments ?? [])
         updateAnnouncement = nil
         announcementSession = nil
         let messages = resumableSessionPath.map { PiConversation.load(from: URL(fileURLWithPath: $0)) } ?? []
@@ -275,7 +285,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
             announcementSession = (resume.noticeSession ?? resume.session).map { PiHistory.canonicalSessionPath($0) }
         }
         interruption = resume.interruption
-        interruptionNotice = interruption.map { _ in "此对话因 F 自更新中断，历史、未完成任务与队列已保存。重启后依据会话上下文继续；手动暂停的队列保持暂停。" }
+        interruptionNotice = interruption.map { _ in "F 已恢复会话和队列" }
         updateSuspended = interruption != nil
         queue = interruption?.queue ?? []
         queuePaused = interruption?.queuePaused ?? false
@@ -319,6 +329,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
         activeTurnID = nil
         stopRequest = nil
         queue.removeAll()
+        composer.clearAttachments()
     }
 
     private func bindInputHistory() {
@@ -405,7 +416,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
         let messages = recentMessages(limit: limit)
         var text = ""
         for message in messages {
-            let content = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let content = message.summary.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !content.isEmpty else { continue }
             text += "\(message.role == .user ? "用户" : "助手")：\(content)\n\n"
         }
@@ -427,7 +438,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
 
     private func seedInputHistory(from messages: [ChatMessage]) {
         if inputHistory.entries.isEmpty {
-            messages.filter { $0.role == .user }.suffix(PromptHistory.limit).forEach { inputHistory.record($0.text) }
+            messages.filter { $0.role == .user && !$0.text.isEmpty }.suffix(PromptHistory.limit).forEach { inputHistory.record($0.text) }
         }
     }
 
@@ -453,7 +464,11 @@ final class ConversationView: NSView, WKNavigationDelegate {
             return nil
         }
 
-        composer.onSend = { [weak self] text in self?.send(text) }
+        composer.isRemote = { [weak self] in self?.usesSSH == true }
+        composer.onSend = { [weak self] text, attachments in
+            self?.submit(text, isWhiteboard: false, attachments: attachments)
+        }
+        composer.onFolderDrop = { [weak self] url in self?.onFolderDrop?(url) }
         composer.onQueueTap = { [weak self] id in self?.interrupt(with: id) }
         composer.onQueueEdit = { [weak self] id, text in self?.editQueuedPrompt(id, text: text) }
         composer.onQueueDelete = { [weak self] id in self?.deleteQueuedPrompt(id) }
@@ -482,6 +497,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
         agent.onEvent = { [weak self] event in self?.handle(event) }
         agent.onExit = { [weak self] message in
             guard let self else { return }
+            self.clearActivity()
             if let saved = self.relocationCloseSnapshot {
                 // Only the actual process exit reaches this branch. Preserve current typed draft
                 // and model selection, detach the old chat object, and reconnect the SAME session.
@@ -491,7 +507,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
                 self.restoringUpdateSelection = true
                 self.relocationCloseSnapshot = nil
                 self.composer.canSend = true
-                self.onAgentActivity?("空闲会话已关闭；历史、模型和草稿已保留", false)
+                self.onAgentActivity?("空闲会话已关闭", false)
                 return
             }
             self.starting = false
@@ -524,6 +540,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     deinit {
+        activityTimer?.invalidate()
         if let secondaryClickMonitor { NSEvent.removeMonitor(secondaryClickMonitor) }
     }
 
@@ -575,18 +592,19 @@ final class ConversationView: NSView, WKNavigationDelegate {
 
     // MARK: 发送
 
-    private func send(_ text: String) { submit(text, isWhiteboard: false) }
+    private var usesSSH: Bool { RemoteProjects.load(projectDirectory) != nil }
 
-    private func submit(_ text: String, isWhiteboard: Bool) {
+    private func submit(_ text: String, isWhiteboard: Bool, attachments: [PromptAttachment] = []) {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if relocationCloseSnapshot != nil || agent.isInputClosedForRelocation {
             if !cleaned.isEmpty { composer.draftText = [composer.draftText, text].filter { !$0.isEmpty }.joined(separator: "\n") }
-            jsCall("showError", "会话正在自然退出，输入已保留为草稿，未发送请求。")
+            if !attachments.isEmpty { composer.restoreAttachments(attachments) }
+            jsCall("showError", "会话正在关闭，输入已存为草稿")
             return
         }
-        guard !cleaned.isEmpty else { resumeQueue(); return }
-        inputHistory.record(cleaned)
-        let item = QueuedPrompt(id: nextQueueID, text: cleaned, isWhiteboard: isWhiteboard)
+        guard !cleaned.isEmpty || !attachments.isEmpty else { resumeQueue(); return }
+        if !cleaned.isEmpty { inputHistory.record(cleaned) }
+        let item = QueuedPrompt(id: nextQueueID, text: cleaned, isWhiteboard: isWhiteboard, attachments: attachments)
         nextQueueID += 1
         if updateSuspended {
             queue.append(item)
@@ -604,23 +622,36 @@ final class ConversationView: NSView, WKNavigationDelegate {
     }
 
     private func deliver(_ item: QueuedPrompt) {
+        if let issue = item.attachments.issue(remote: usesSSH) {
+            pause(item, issue: issue)
+            return
+        }
+        let message = item.isWhiteboard ? Self.whiteboardPrompt(item.text, project: projectDirectory, boardDirectory: boardDirectory) : item.text
+        let command: [String: Any]
+        do {
+            command = try item.attachments.command(message)
+        } catch {
+            pause(item, issue: "无法发送附件，请重新添加")
+            return
+        }
         nextTurnID += 1
         let turn = nextTurnID
         activeTurnID = turn
         activePrompt = item
+        lastModelFailure = nil
         pendingFinalReply = nil
         completedResponseTurn = nil
         busy = true
         requestFailed = false
         turnPromptSent = false
-        jsCall("addUser", item.text)
-        onAgentActivity?(item.isWhiteboard ? "F 正在理解你的画板指令…" : "F 正在处理…", true)
+        jsAddUser(item)
+        setActivity("正在处理…")
+        onAgentActivity?("正在处理…", true)
         let run = { [weak self] in
             guard let self, self.activeTurnID == turn else { return }
             self.applySelections { [weak self] in
                 guard let self, self.activeTurnID == turn else { return }
-                let message = item.isWhiteboard ? Self.whiteboardPrompt(item.text, project: self.projectDirectory, boardDirectory: self.boardDirectory) : item.text
-                self.prompt(message, turn: turn)
+                self.prompt(command, turn: turn)
             }
         }
         ensureStarted { [weak self] in
@@ -628,6 +659,14 @@ final class ConversationView: NSView, WKNavigationDelegate {
             if let chat = self.currentChat { self.switchSession(to: chat, completion: run) }
             else { run() }
         }
+    }
+
+    private func pause(_ item: QueuedPrompt, issue: String) {
+        queue.insert(item, at: 0)
+        queuePaused = true
+        publishQueue()
+        jsCall("showError", issue)
+        onAgentActivity?(issue, false)
     }
 
     // MARK: 待发送与中断
@@ -704,7 +743,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
         turnPromptSent = false
         if requestFailed { queuePaused = true }
         publishQueue()
-        onAgentActivity?(requestFailed ? "请求未完成，待发送队列已暂停" : "已完成 · 可继续发送指令", false)
+        onAgentActivity?(requestFailed ? "请求未完成" : "", false)
         if deferredContinuation { continueAfterUpdate() }
         else { drainQueue() }
     }
@@ -746,7 +785,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
             agent.stop()
             currentSessionPath = nil
             clearQueue()
-            onAgentActivity?("任务已终止，待发送队列已清空", false)
+            onAgentActivity?("任务已停止，队列已清空", false)
             return true
         }
         guard busy || starting || stopRequest != nil else { return false }
@@ -758,9 +797,11 @@ final class ConversationView: NSView, WKNavigationDelegate {
     }
 
     private func requestStop() {
+        cancelAppConfirmation()
         guard stopRequest == nil else { return }
         guard let turn = activeTurnID, turnPromptSent, agent.isRunning else {
             // Invalidate every async startup / session / model callback before it can send.
+            clearActivity()
             activeTurnID = nil
             activePrompt = nil
             pendingStart.removeAll()
@@ -769,12 +810,13 @@ final class ConversationView: NSView, WKNavigationDelegate {
             turnPromptSent = false
             agent.stop()
             currentSessionPath = nil
-            onAgentActivity?("已停止，待发送指令已保留", false)
+            onAgentActivity?("已停止，队列已保留", false)
             finishUpdateInterruption()
             drainQueue()
             return
         }
         stopRequest = StopRequest(turnID: turn)
+        setActivity("正在停止…")
         onAgentActivity?("正在停止当前任务…", true)
         agent.request(["type": "abort"]) { [weak self] response in
             guard let self, self.stopRequest?.turnID == turn else { return }
@@ -808,7 +850,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
         busy = false
         turnPromptSent = false
         requestFailed = false
-        onAgentActivity?(queuePaused ? "已停止，队列已暂停 · 按 Enter 继续" : "当前任务已停止，正在执行插入指令", false)
+        onAgentActivity?(queuePaused ? "队列已暂停" : "正在执行优先指令…", false)
         publishQueue()
         finishUpdateInterruption()
         if deferredContinuation { continueAfterUpdate() }
@@ -840,10 +882,10 @@ final class ConversationView: NSView, WKNavigationDelegate {
         js("window.F.setTheme(\(dark ? "\"dark\"" : "\"light\""))")
     }
 
-    func askWhiteboard(_ text: String) { submit(text, isWhiteboard: true) }
+    func askWhiteboard(_ text: String, attachments: [PromptAttachment] = []) { submit(text, isWhiteboard: true, attachments: attachments) }
 
     /// 窗口级对话框把普通指令交给当前对话，与主对话框使用同一队列。
-    func askFromOverlay(_ text: String) { submit(text, isWhiteboard: false) }
+    func askFromOverlay(_ text: String, attachments: [PromptAttachment] = []) { submit(text, isWhiteboard: false, attachments: attachments) }
 
     static func whiteboardPrompt(_ text: String, project: URL, boardDirectory: URL? = nil) -> String {
         let scene = (boardDirectory ?? BoardStore.directory(for: project)).appendingPathComponent("scene.json")
@@ -866,7 +908,6 @@ final class ConversationView: NSView, WKNavigationDelegate {
     func startNewChat() {
         let panel = NSOpenPanel()
         panel.title = "选择项目文件夹"
-        panel.message = "为新对话选择工作文件夹。每条对话拥有独立画板，即使选择同一文件夹也不共享；其他对话继续后台运行。"
         panel.prompt = "选择"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -964,10 +1005,10 @@ final class ConversationView: NSView, WKNavigationDelegate {
         }
     }
 
-    private func prompt(_ text: String, turn: Int) {
+    private func prompt(_ command: [String: Any], turn: Int) {
         guard activeTurnID == turn else { return }
         turnPromptSent = true
-        agent.request(["type": "prompt", "message": text]) { [weak self] response in
+        agent.request(command) { [weak self] response in
             guard let self, self.activeTurnID == turn else { return }
             guard response["success"] as? Bool == true else {
                 self.requestFailed = true
@@ -994,7 +1035,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
 
     private func ensureStarted(_ completion: @escaping () -> Void) {
         guard relocationCloseSnapshot == nil, !agent.isInputClosedForRelocation else {
-            jsCall("showError", "请等待会话自然退出，或正常退出并重开 F；不会强制结束进程。")
+            jsCall("showError", "会话正在关闭，请稍后重试")
             return
         }
         if starting { pendingStart.append(completion); return }
@@ -1227,21 +1268,75 @@ final class ConversationView: NSView, WKNavigationDelegate {
         "capacity reached",
     ]
 
-    private static let capacityActivityText = "模型额度已用尽，请在输入框中切换模型后重试"
-
-    /// 命中额度用尽时返回要显示的提示文本（含引导），否则返回 nil。
-    private func capacityReachedNotice(_ detail: String) -> String? {
+    /// A streamed error and its final message may report the same failure.
+    private func showModelFailure(_ detail: String) {
+        guard lastModelFailure != detail else { return }
+        lastModelFailure = detail
         let lower = detail.lowercased()
-        guard Self.capacityReachedMarkers.contains(where: { lower.contains($0) }) else { return nil }
-        if detail.contains("402") || lower.contains("insufficient balance") {
-            return "模型账户余额不足（402），请在输入框中切换模型，或处理当前账户余额。\n" + detail
+        guard Self.capacityReachedMarkers.contains(where: { lower.contains($0) }) else {
+            jsCall("showError", detail)
+            onAgentActivity?(detail, false)
+            return
         }
-        return detail
+        let title: String
+        if lower.contains("402") || lower.contains("insufficient balance") {
+            title = "账户余额不足，请切换模型或充值"
+        } else if lower.contains("at capacity") || lower.contains("capacity reached") {
+            title = "模型繁忙，请稍后重试或切换模型"
+        } else {
+            title = "模型额度不足，请切换模型"
+        }
+        js("window.F.showCapacityReached(\(Self.jsString(detail)), \(Self.jsString(title)))")
+        onAgentActivity?(title, false)
+    }
+
+    private func confirmAppCall(_ event: [String: Any]) {
+        guard let id = event["id"] as? String, UUID(uuidString: id) != nil else { return }
+        let respond: (Bool) -> Void = { [weak self] accepted in
+            self?.agent.request(["type": "extension_ui_response", "id": id, "confirmed": accepted])
+        }
+        guard event["title"] as? String == "允许 ChatGPT 调用应用？",
+              let message = event["message"] as? String, message.utf16.count <= 32000,
+              let parent = window, parent.isVisible, parent.attachedSheet == nil,
+              !isHiddenOrHasHiddenAncestor, stopRequest == nil, !updateSuspended else { respond(false); return }
+
+        let alert = NSAlert()
+        alert.messageText = "允许 ChatGPT 调用应用？"
+        alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "允许一次")
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 220))
+        scroll.hasVerticalScroller = true
+        let text = NSTextView(frame: scroll.contentView.bounds)
+        text.isEditable = false
+        text.isVerticallyResizable = true
+        text.autoresizingMask = [.width]
+        text.textContainer?.widthTracksTextView = true
+        text.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        text.string = message
+        scroll.documentView = text
+        alert.accessoryView = scroll
+        appConfirmation = alert.window
+        alert.beginSheetModal(for: parent) { [weak self] response in
+            self?.appConfirmation = nil
+            respond(response == .alertSecondButtonReturn && self?.stopRequest == nil && self?.updateSuspended == false)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak sheet = alert.window] in
+            if let sheet { sheet.sheetParent?.endSheet(sheet, returnCode: .cancel) }
+        }
+    }
+
+    private func cancelAppConfirmation() {
+        if let sheet = appConfirmation { sheet.sheetParent?.endSheet(sheet, returnCode: .cancel) }
     }
 
     private func handle(_ event: [String: Any]) {
         switch event["type"] as? String {
         case "extension_ui_request":
+            if event["method"] as? String == "confirm" { confirmAppCall(event); return }
+            if event["method"] as? String == "setStatus", event["statusKey"] as? String == "f-gpt-models" {
+                refreshCatalog()
+                return
+            }
             // Slash commands (including /hmr) are handled without an LLM turn.
             // RPC notifications need an explicit native renderer to remain visible.
             guard event["method"] as? String == "notify", let message = event["message"] as? String else { return }
@@ -1253,18 +1348,30 @@ final class ConversationView: NSView, WKNavigationDelegate {
                 completedResponseTurn = nil
                 if updateSuspended || deferredContinuation { interruption?.promptCompleted = false }
                 pendingFinalReply = nil
-                onAgentActivity?("F 正在思考…", true)
+                setActivity("正在思考…")
+                onAgentActivity?("正在思考…", true)
             }
 
         case "tool_execution_start":
-            if let name = event["toolName"] as? String, name.hasPrefix("whiteboard_") {
-                onAgentActivity?("F 正在编辑画布…", true)
+            if let name = event["toolName"] as? String {
+                let label = Self.toolActivityLabel(name)
+                setActivity(label)
+                onAgentActivity?("F " + label, true)
             }
 
         case "tool_execution_end":
-            if let name = event["toolName"] as? String, name.hasPrefix("whiteboard_") {
+            if let name = event["toolName"] as? String {
                 let failed = event["isError"] as? Bool ?? false
-                onAgentActivity?(failed ? "画布工具执行失败" : "画布已更新，F 正在检查…", !failed)
+                if name == "codex_apps" { cancelAppConfirmation() }
+                if name == "image_gen", !failed, let result = event["result"] as? [String: Any],
+                   let id = GeneratedImage.identifier(in: result),
+                   let preview = GeneratedImage.preview(id, in: conversationDirectory) {
+                    js("window.F.addGeneratedImage(\(Self.jsString(id.uuidString)), \(Self.jsString(preview)))")
+                }
+                if name.hasPrefix("whiteboard_") {
+                    onAgentActivity?(failed ? "画布工具执行失败" : "正在检查画板…", !failed)
+                }
+                setActivity(failed ? "工具未成功，正在处理…" : "正在思考…")
             }
 
         case "message_update":
@@ -1274,14 +1381,9 @@ final class ConversationView: NSView, WKNavigationDelegate {
             // Publish the completed answer only after the whole turn settles.
             case "error":
                 pendingFinalReply = nil
+                clearActivity()
                 let message = update["error"] as? String ?? "未知错误"
-                if let notice = capacityReachedNotice(message) {
-                    jsCall("showCapacityReached", notice)
-                    onAgentActivity?(Self.capacityActivityText, false)
-                } else {
-                    jsCall("showError", "模型错误：" + message)
-                    onAgentActivity?("模型错误：" + message, false)
-                }
+                showModelFailure(message)
             default:
                 break
             }
@@ -1292,18 +1394,13 @@ final class ConversationView: NSView, WKNavigationDelegate {
             pendingFinalReply = PiConversation.finalReply(message)
             if message["stopReason"] as? String == "error" {
                 requestFailed = true
+                clearActivity()
                 let detail = message["errorMessage"] as? String ?? "模型服务未能完成请求"
-                if let notice = capacityReachedNotice(detail) {
-                    // 额度用尽：主对话框只显示淡灰色的居中提示，不再抛出红色错误
-                    jsCall("showCapacityReached", notice)
-                    onAgentActivity?(Self.capacityActivityText, false)
-                } else {
-                    jsCall("showError", detail)
-                    onAgentActivity?(detail, false)
-                }
+                showModelFailure(detail)
             } else if message["stopReason"] as? String == "aborted" {
                 // busy 留给 agent_settled 收尾，避免队列在一轮真正结束前抢跑
-                onAgentActivity?("请求已停止，可继续发送", false)
+                clearActivity()
+                onAgentActivity?("已停止", false)
             } else {
                 if message["stopReason"] as? String == "stop",
                    !(message["content"] as? [[String: Any]] ?? []).contains(where: { $0["type"] as? String == "toolCall" }) {
@@ -1319,6 +1416,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
             }
 
         case "agent_settled":
+            clearActivity()
             if activeTurnID != nil, let reply = pendingFinalReply, !requestFailed {
                 jsCall("endAssistant", reply)
                 if stopRequest == nil { recordDailyPaperOverview(reply) }
@@ -1340,6 +1438,53 @@ final class ConversationView: NSView, WKNavigationDelegate {
         }
     }
 
+    // MARK: 进度提示
+
+    /// 把工具名换成用户能看懂的进度文字；未识别的工具只显示名字本身。
+    static func toolActivityLabel(_ name: String) -> String {
+        let base = name.hasPrefix("mcp__") ? (name.components(separatedBy: "__").last ?? name) : name
+        switch base {
+        case "bash", "user_bash", "shell": return "正在运行命令…"
+        case "read": return "正在读取文件…"
+        case "write", "edit": return "正在修改文件…"
+        case "grep", "find", "ls": return "正在查找文件…"
+        case "image_gen": return "正在生成图片…"
+        case "codex_apps": return "正在访问 ChatGPT 应用…"
+        case "web_search", "fetch", "browser", "browser_read": return "正在检索资料…"
+        case "subagent", "workflow": return "正在协作处理…"
+        case "task_scheduler", "schedule": return "正在安排任务…"
+        default:
+            if base.hasPrefix("whiteboard") { return "正在编辑画板…" }
+            if base.hasPrefix("gmail") { return "正在整理邮件…" }
+            return "正在使用 " + base
+        }
+    }
+
+    private func setActivity(_ text: String) {
+        activityLabel = text
+        if activityStarted == nil { activityStarted = Date() }
+        publishActivity()
+        guard activityTimer == nil else { return }
+        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.publishActivity() }
+        RunLoop.main.add(timer, forMode: .common)
+        activityTimer = timer
+    }
+
+    private func publishActivity() {
+        guard let label = activityLabel else { return }
+        let elapsed = Int(Date().timeIntervalSince(activityStarted ?? Date()))
+        jsCall("setActivity", elapsed >= 2 ? "\(label) · \(elapsed) 秒" : label)
+    }
+
+    private func clearActivity() {
+        cancelAppConfirmation()
+        activityTimer?.invalidate()
+        activityTimer = nil
+        activityLabel = nil
+        activityStarted = nil
+        jsCall("clearActivity", "")
+    }
+
     // MARK: 模型 / 思考强度菜单
 
     /// 画板输入框一次只接当前项目：切换项目时先断开上一个会话的回调。
@@ -1350,6 +1495,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
 
     func shareOptions(with other: GlassComposer) {
         other.history = inputHistory
+        other.isRemote = composer.isRemote
         other.setModel(composer.modelName)
         other.setThinking(composer.thinkingLevel)
         other.setQueue(queue, paused: queuePaused)
@@ -1384,13 +1530,21 @@ final class ConversationView: NSView, WKNavigationDelegate {
                 let login = NSMenuItem(title: "登录并加载模型…", action: #selector(pickProvider(_:)), keyEquivalent: "")
                 login.target = self; login.representedObject = provider; submenu.addItem(login)
             }
-            for model in (grouped[provider] ?? []).sorted(by: { $0.name < $1.name }) {
+            let choices = grouped[provider] ?? []
+            let ordered = provider == "gpt" ? choices : choices.sorted { $0.name < $1.name }
+            for model in ordered {
                 let item = NSMenuItem(title: model.name, action: #selector(pickModel(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = [model.provider, model.id]
                 let isCurrent = selectedModel?.id == model.id && selectedModel?.provider == model.provider
                 item.state = isCurrent ? .on : .off
                 submenu.addItem(item)
+            }
+            if provider == "gpt", grouped[provider]?.isEmpty == false {
+                submenu.addItem(.separator())
+                let refresh = NSMenuItem(title: "刷新模型", action: #selector(refreshGPTModels), keyEquivalent: "")
+                refresh.target = self
+                submenu.addItem(refresh)
             }
             let parent = NSMenuItem(title: provider.uppercased(), action: nil, keyEquivalent: "")
             parent.submenu = submenu
@@ -1419,6 +1573,10 @@ final class ConversationView: NSView, WKNavigationDelegate {
         (anchor ?? composer).popUpThinkingMenu(menu)
     }
 
+    @objc private func refreshGPTModels() {
+        ProviderLogin.shared.refreshGPT(relativeTo: window) { [weak self] message in self?.jsCall("showError", message) }
+    }
+
     @objc private func pickModel(_ item: NSMenuItem) {
         guard let payload = item.representedObject as? [String],
               payload.count == 2,
@@ -1440,11 +1598,27 @@ final class ConversationView: NSView, WKNavigationDelegate {
         ProviderLogin.shared.ensure(provider, relativeTo: window) { [weak self] authenticated in
             guard let self, self.modelLoginGeneration == request, authenticated else { return }
             self.ensureStarted {
-                self.refreshCatalog { [weak self] in
-                    guard let self, self.modelLoginGeneration == request else { return }
-                    if let model = self.models.first(where: { $0.provider == provider }) { self.selectModel(model) }
-                    else { self.jsCall("showError", "已登录，模型列表暂未返回，请重新打开模型菜单。") }
+                if provider == "gpt", let message = ProviderLogin.shared.gptLoginWarning {
+                    self.jsCall("showError", message)
                 }
+                self.selectProviderDefault(provider, request: request, retry: provider == "gpt")
+            }
+        }
+    }
+
+    private func selectProviderDefault(_ provider: String, request: Int, retry: Bool) {
+        refreshCatalog { [weak self] in
+            guard let self, self.modelLoginGeneration == request else { return }
+            if let model = self.models.first(where: { $0.provider == provider }) {
+                self.selectModel(model)
+            } else if retry {
+                // The login process can exit before this session observes the new catalog.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) { [weak self] in
+                    guard let self, self.modelLoginGeneration == request else { return }
+                    self.selectProviderDefault(provider, request: request, retry: false)
+                }
+            } else {
+                self.jsCall("showError", "已登录，请重新打开模型菜单。")
             }
         }
     }
@@ -1484,10 +1658,28 @@ final class ConversationView: NSView, WKNavigationDelegate {
 
     private func present(_ messages: [ChatMessage]) {
         pendingFinalReply = nil
-        let payload: [[String: String]] = messages.map {
-            ["role": $0.role == .user ? "user" : "assistant", "text": $0.text]
+        // 历史很长时只传最近的图片，避免一次把整本会话的 base64 推给 WebView。
+        var imageBudget = 16_000_000
+        let newestFirst: [[String: Any]] = messages.reversed().map { message in
+            if let id = message.generatedID {
+                var preview = ""
+                if imageBudget > 0, let url = GeneratedImage.preview(id, in: conversationDirectory), url.utf8.count <= imageBudget {
+                    imageBudget -= url.utf8.count
+                    preview = url
+                }
+                return ["role": "image", "id": id.uuidString, "preview": preview]
+            }
+            var urls: [String] = []
+            for image in message.images where image.base64.utf8.count <= imageBudget {
+                imageBudget -= image.base64.utf8.count
+                urls.append(image.dataURL)
+            }
+            return ["role": message.role == .user ? "user" : "assistant",
+                    "text": message.text,
+                    "images": urls,
+                    "files": message.files]
         }
-        guard let data = try? JSONSerialization.data(withJSONObject: payload),
+        guard let data = try? JSONSerialization.data(withJSONObject: Array(newestFirst.reversed())),
               let json = String(data: data, encoding: .utf8)
         else { return }
         js("window.F.setMessages(\(json))")
@@ -1511,6 +1703,14 @@ final class ConversationView: NSView, WKNavigationDelegate {
         js("window.F.\(function)(\(Self.jsString(argument)))")
     }
 
+    private func jsAddUser(_ item: QueuedPrompt) {
+        guard !item.attachments.isEmpty else { jsCall("addUser", item.text); return }
+        let parts: [Any] = [item.text, item.attachments.images.map(\.dataURL), item.attachments.files.map(\.name)]
+        guard let data = try? JSONSerialization.data(withJSONObject: parts),
+              let args = String(data: data, encoding: .utf8) else { jsCall("addUser", item.displayText); return }
+        js("window.F.addUser(...\(args))")
+    }
+
     private static func jsString(_ value: String) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: [value]),
               let text = String(data: data, encoding: .utf8)
@@ -1529,6 +1729,11 @@ final class ConversationView: NSView, WKNavigationDelegate {
             return
         }
         decisionHandler(.cancel)
+        if action.navigationType == .linkActivated, url.scheme == "f-image", let host = url.host,
+           let id = UUID(uuidString: host), let file = GeneratedImage.file(id, in: conversationDirectory) {
+            NSWorkspace.shared.open(file)
+            return
+        }
         // Only explicit HTTPS link clicks open a browser; generated content never navigates this WebView.
         if action.navigationType == .linkActivated, url.scheme?.lowercased() == "https",
            url.host != nil, url.user == nil, url.password == nil {
@@ -1559,4 +1764,3 @@ final class ConversationView: NSView, WKNavigationDelegate {
         )
     }
 }
-

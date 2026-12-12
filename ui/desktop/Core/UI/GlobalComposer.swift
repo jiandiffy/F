@@ -176,21 +176,15 @@ final class AgentOverlayDock: NSView {
         guard isExpanded, let messages = messagesProvider?() else { return }
         let text = NSMutableAttributedString()
         let body = messages.suffix(24)
-        if body.isEmpty {
-            text.append(NSAttributedString(string: "还没有消息。", attributes: [
-                .font: NSFont.systemFont(ofSize: 12),
-                .foregroundColor: NSColor.tertiaryLabelColor,
-            ]))
-        }
         for message in body {
             let isUser = message.role == .user
-            let content = message.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !content.isEmpty else { continue }
+            let shown = message.summary.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !shown.isEmpty else { continue }
             text.append(NSAttributedString(string: (isUser ? "你" : "F") + "\n", attributes: [
                 .font: NSFont.systemFont(ofSize: 10.5, weight: .semibold),
                 .foregroundColor: isUser ? NSColor.tertiaryLabelColor : NSColor.secondaryLabelColor,
             ]))
-            text.append(NSAttributedString(string: String(content.prefix(1200)) + "\n\n", attributes: [
+            text.append(NSAttributedString(string: String(shown.prefix(1200)) + "\n\n", attributes: [
                 .font: NSFont.systemFont(ofSize: 12),
                 .foregroundColor: isUser ? NSColor.secondaryLabelColor : NSColor.labelColor,
             ]))

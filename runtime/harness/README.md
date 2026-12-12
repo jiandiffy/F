@@ -74,6 +74,16 @@ run 从固定提交创建独立工作树，作者自己 commit。顶层作者可
 真实 Pi SDK 的命令/工具替换、隐藏旧工具、回滚、状态、同一被测实例、异步卸载门禁与失败断言锁存；
 SDK 模型流为本地 stub，不等同付费模型验收。
 
+## Codex 工具
+
+本机 GPT 主对话通过 `bus` 激活 `codex`。每次请求单独启动本机 Codex App Server，使用临时工作目录和独立的 `CODEX_HOME`。F 从自己的 Pi OAuth 登录取得访问令牌和账号标识，只通过标准输入交给 `chatgptAuthTokens`。不读取 Codex 的登录文件，不传刷新令牌或 API key。取消或卸载时关闭本次子进程并清理临时目录。
+
+`model/list` 分页读取可见模型。Pi 仅采用自身能表达的输入类型和思考强度。未收录的模型沿用同系列传输配置，上下文和单次输出分别最多按 128000 和 32000 计算，费用字段为零表示缺少费率。
+
+`web_search` 和 `image_gen` 使用当前模型的临时只读线程，关闭 shell 与应用工具。只发送查询或生图提示，指定参考图时附上本条消息的图片。收到实际搜索事件或有效 PNG 才报告成功。
+
+`codex_apps` 用 `app/installed` 和 `mcpServerStatus/list` 取已启用、可调用的工具。按应用列举、检索或查看参数后，`call` 逐次确认并通过 `mcpServer/tool/call` 调用。仅回传文本或结构化结果。需要额外交互的应用和桌面专属工具可能不可用，未知执行结果不得自动重试。
+
 ## 原生与分发
 
 `F → plugin` 包含 Skills、Subagent、Workflow 开关；Workflow 依赖 Subagent。

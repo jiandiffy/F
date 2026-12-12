@@ -44,7 +44,7 @@ extension WhiteboardView {
     func checkNativeInput() {
         var sent: [String] = []
         onPrompt = { sent.append($0) }
-        composer?.onSend = { [weak self] text in self?.onPrompt?(text) }
+        composer?.onSend = { [weak self] text, _ in self?.onPrompt?(text) }
         composer?.canSend = false
         composer?.submitForTest("测试画板指令")
         precondition(sent.isEmpty, "Busy input sent a prompt")

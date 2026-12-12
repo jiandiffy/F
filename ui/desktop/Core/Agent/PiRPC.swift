@@ -227,9 +227,15 @@ final class PiRPC {
         }
 
         var payload = command
-        let id = "c\(nextID)"
-        nextID += 1
-        payload["id"] = id
+        let id: String
+        if command["type"] as? String == "extension_ui_response", let requestID = command["id"] as? String {
+            guard UUID(uuidString: requestID) != nil, completion == nil else { return }
+            id = requestID
+        } else {
+            id = "c\(nextID)"
+            nextID += 1
+            payload["id"] = id
+        }
         if let completion { callbacks[id] = completion }
 
         do {
@@ -262,4 +268,3 @@ final class PiRPC {
         }
     }
 }
-

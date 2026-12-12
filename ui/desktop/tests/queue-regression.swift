@@ -30,7 +30,7 @@ extension ConversationView {
     func bindBoardForTest(_ board: WhiteboardView) {
         board.connectOptions(to: self)
         board.onPrompt = { [weak self] text in self?.askWhiteboard(text) }
-        board.composer?.onSend = { [weak board] text in board?.onPrompt?(text) }
+        board.composer?.onSend = { [weak self] text, items in self?.askWhiteboard(text, attachments: items) }
     }
     func setProjectForTest(_ url: URL) { projectDirectory = url }
     func responseCompletedForTest(_ completion: @escaping () -> Void) {
@@ -103,6 +103,8 @@ func finishScenario(_ name: String, _ next: @escaping () -> Void) {
     eventually(name, { view.idleForTest }, { print("PASS: \(name)"); next() })
 }
 func uiChecks() {
+    let image = PromptImage.encode(NSWorkspace.shared.icon(forFile: project.path), name: "示例.png")!
+    try! GlassComposer(frame: .zero).checkFileAttachments(image)
     let composer = GlassComposer(frame: NSRect(x: 0, y: 0, width: 640, height: 200))
     let base = composer.height(forWidth: 640)
     composer.setQueue([QueuedPrompt(id: 1, text: "第一条"), QueuedPrompt(id: 2, text: "第二条")])
@@ -154,6 +156,35 @@ func uiChecks() {
     }
     print("PASS: native queue stacking, gray-symbol action, scroll access, height and Ctrl+C matching")
 }
+func attachmentRPC() {
+    let file = project.appendingPathComponent("技术 说明.md")
+    try! Data("sample".utf8).write(to: file)
+    let items: [PromptAttachment] = [.file(PromptFile(path: file.path))]
+    let editor = board.queueComposerForTest
+    held("HOLD_FILES") {
+        editor.restoreAttachments(items)
+        editor.enterForTest("")
+        expect(view.queuedForTest.first?.attachments == items && editor.attachments.isEmpty, "file-only draft moves into queue")
+        view.finishForTest()
+        finishScenario("board attachment reaches the prompt RPC") {
+            let raw = prompts().last!
+            expect(raw.contains(file.path) && raw.contains(PiHistory.whiteboardMarker), "attachment retains board context and full path")
+            expect(FilePrompt.parse(raw).names == [file.lastPathComponent], "one file reference per submission")
+            held("HOLD_MISSING") {
+                editor.restoreAttachments(items)
+                editor.enterForTest("待执行")
+                try! FileManager.default.removeItem(at: file)
+                view.finishForTest()
+                eventually("missing attachment pauses dispatch", { view.idleForTest && view.pausedForTest }) {
+                    expect(view.queuedForTest.first?.attachments == items && prompts().last == "HOLD_MISSING", "missing file stays queued without dispatch")
+                    view.deleteForTest(0)
+                    fifo()
+                }
+            }
+        }
+    }
+}
+
 func fifo() {
     held("HOLD_FIFO") {
         view.inputForTest("FIFO_B"); view.inputForTest("FIFO_C")
@@ -532,8 +563,9 @@ uiChecks()
 let view = ConversationView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
 view.setProjectForTest(project)
 let board = WhiteboardView(project: project)
-board.composer = GlassComposer(frame: .zero)
+let boardEditor = GlassComposer(frame: .zero)
+board.composer = boardEditor
 view.bindBoardForTest(board)
-fifo()
+attachmentRPC()
 DispatchQueue.main.asyncAfter(deadline: .now() + 40) { fputs("FAIL: queue suite timed out\n", stderr); exit(1) }
 app.run()

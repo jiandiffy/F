@@ -4,9 +4,106 @@ import { mkdtemp, mkdir, writeFile, readFile, stat, rm } from 'node:fs/promises'
 import path from 'node:path';
 import os from 'node:os';
 import { EventEmitter } from 'node:events';
+import registerModelSources from '../adapters/sources.ts';
 import { codebuddyCredentialUsable, codebuddyAuthFile, codebuddyStatus, providerStatus, saveDPKey, readTerminalInput } from './provider-auth.mjs';
 import runtimePaths from './runtime-paths.cjs';
 import profiles from './codebuddy-profile.cjs';
+import { catalogModels, refreshCatalog } from './gpt-catalog.mjs';
+import { withCodex } from './codex-client.mjs';
+import { spawn } from 'node:child_process';
+
+test('the GPT login source exposes GPT-6.2 Sol alongside existing models', async () => {
+  const providers = new Map();
+  const cache = await mkdtemp(path.join(os.tmpdir(), 'f-gpt-fallback-'));
+  try {
+    await registerModelSources({ registerProvider: provider => providers.set(provider.id, provider) }, { F_CACHE_DIRECTORY: cache });
+  } finally { await rm(cache, { recursive: true }); }
+  const gpt = providers.get('gpt');
+  assert.ok(gpt.auth.oauth);
+  const models = gpt.getModels();
+  assert.ok(models.some(model => model.id === 'gpt-6.1-sol'));
+  const currentSol = models.filter(model => model.id === 'gpt-6.2-sol');
+  assert.equal(currentSol.length, 1);
+  assert.equal(currentSol[0].provider, 'gpt');
+  assert.equal(currentSol[0].api, 'openai-codex-responses');
+  assert.equal(currentSol[0].reasoning, true);
+  assert.ok(providers.get('dp').getModels().every(model => model.provider === 'dp'));
+});
+
+test('login publishes only visible models for the active account and retains the last complete list offline', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'f-gpt-picker-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const env = { F_CACHE_DIRECTORY: root, PI_CODING_AGENT_DIR: root };
+  const login = accountId => writeFile(path.join(root, 'auth.json'), JSON.stringify({
+    gpt: { type: 'oauth', access: 'fixture_access', accountId, expires: Date.now() + 600000 },
+  }));
+  await login('account-one');
+  const rows = [
+    { model: 'old', hidden: true }, { model: 'plain' }, { model: 'plain' },
+    { model: 'new', displayName: 'Latest', isDefault: true, inputModalities: ['text', 'image'],
+      supportedReasoningEfforts: [{ reasoningEffort: 'high' }], extra: 'never-cache' },
+  ];
+  const run = (mode, signal, callback) => callback({ list: async (method, params) => {
+    assert.equal(method, 'model/list');
+    assert.equal(params.includeHidden, false);
+    return rows;
+  } }, 'account-one');
+  const signal = AbortSignal.timeout(5000);
+  const bundled = [{ id: 'old', contextWindow: 1000, maxTokens: 500, provider: 'gpt' }];
+  assert.equal(await refreshCatalog(run, signal, env), 2);
+  const file = path.join(root, 'chatgpt-models.json');
+  assert.equal((await stat(file)).mode & 0o777, 0o600);
+  assert.doesNotMatch(await readFile(file, 'utf8'), /fixture_access|account-one|never-cache/);
+  const list = await catalogModels(bundled, env);
+  assert.deepEqual(list.map(m => m.id), ['new', 'plain']);
+  assert.deepEqual(list[0].input, ['text', 'image']);
+  assert.equal(list[0].thinkingLevelMap.high, 'high');
+  assert.equal(list[0].thinkingLevelMap.max, null);
+  assert.equal(list[1].reasoning, false);
+  await assert.rejects(refreshCatalog(async () => { throw Error('offline'); }, signal, env), /offline/);
+  assert.deepEqual(await catalogModels(bundled, env), list);
+  await login('account-two');
+  assert.deepEqual(await catalogModels(bundled, env), bundled);
+  await assert.rejects(refreshCatalog(run, signal, env), /账号已切换/);
+  await writeFile(file, '{');
+  assert.deepEqual(await catalogModels(bundled, env), bundled);
+});
+
+test('isolated App Server sends host credentials on stdin, paginates and declines server requests', async () => {
+  let directory;
+  const start = home => {
+    directory = home;
+    const source = [
+      'const lines = require("node:readline").createInterface({ input: process.stdin });',
+      'const send = msg => console.log(JSON.stringify(msg));',
+      'let denied = false;',
+      'lines.on("line", line => {',
+      '  const {method, id, params, error} = JSON.parse(line);',
+      '  if (method === "initialize") send({id, result:{}});',
+      '  if (method === "account/login/start") {',
+      '    if (params.accessToken !== "fixture" || params.chatgptAccountId !== "abc" || params.refreshToken) process.exit(2);',
+      '    send({id, result:{type:params.type}});',
+      '  }',
+      '  if (error && id === 500) denied = true;',
+      '  if (method === "model/list") {',
+      '    if (!params.cursor) send({id:500,method:"item/commandExecution/requestApproval"});',
+      '    send({id, result: {data:[denied ? "second" : "first"], nextCursor:params.cursor ? null : "more"}});',
+      '  }',
+      '});',
+    ].join('\n');
+    return spawn(process.execPath, ['-e', source], { cwd: home, env: { HOME: home } });
+  };
+  const tokens = { accessToken: 'fixture', chatgptAccountId: 'abc' };
+  const rows = await withCodex('models', tokens, AbortSignal.timeout(3000), api => api.list('model/list'), start);
+  assert.deepEqual(rows, ['first', 'second']);
+  await assert.rejects(stat(directory), { code: 'ENOENT' });
+  const controller = new AbortController();
+  await assert.rejects(withCodex('search', tokens, controller.signal, async api => {
+    setTimeout(() => controller.abort(), 10);
+    await api.receive();
+  }, start));
+  await assert.rejects(stat(directory), { code: 'ENOENT' });
+});
 
 test('CodeBuddy rejects expired sessions and keeps refreshable regional accounts', () => {
   const now = Date.now();

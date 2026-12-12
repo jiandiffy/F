@@ -16,7 +16,7 @@ F 当前内置的功能插件是画板、浏览器、Daily Paper、Gmail、终�
 - `symbol`：单色 SF Symbol；使用黑、白、灰的系统动态颜色，保持现有界面的字体和间距。
 - `placement = .workspace`：自动出现在左侧“应用”下面，并占用主工作区。
   主对话以外的工作区界面共用右下角的窗口级对话框（`AgentOverlayDock`），插件不要再创建
-  自己的模型输入框；输入框上方的折叠对话由宿主管理。
+  自己的模型输入框。宿主管理折叠对话和附件栏，按会话恢复文字与附件。
 - `placement = .bottom`：自动出现在底栏选择页和新建菜单。没有进程时展开底栏先选择；
   选择后底栏仍在窗口底部，左侧是纵向进程标签，右侧是当前进程页面。再次展开时若已有
   进程则直接显示标签和页面。
@@ -54,9 +54,7 @@ protocol FProcessProvider {
 保持本机和远程执行环境的标识、统一存储、保存位置设置及旧数据兼容。
 
 项目是一个本机文件夹或“SSH 端点＋远程路径”，一个项目下有多条独立会话。
-`WhiteboardPlugin.bindConversation(boardID, project:)` 保留对话身份用于输入和恢复，场景统一在
-`BoardStore.directory(for: project)/scene.json`。`ConversationBoards.directory` 只存会话私有状态。
-旧会话 scene 合并到项目 scene 后仍保留原档；迁移记录防止重复合并。队列、Agent、模型和草稿不共享。
+画板通过 `WhiteboardPlugin.bindConversation(boardID, project:)` 绑定当前会话，使用 `ConversationBoards.sceneFile(project:id:)` 取得场景路径。每条会话的场景、队列、Agent、模型和草稿相互独立。旧共享画板的迁移规则见 [架构说明](ARCHITECTURE.md)。
 
 文件面板由 `FilesPlugin` 提供，作为 `.service` 的侧栏视图挂载。文本在面板编辑，PDF/Office
 无额外外围框预览，复杂文档可从标题栏交给默认编辑应用。`VersionsPlugin` 显示透明圆点曲线版本网，
@@ -128,7 +126,7 @@ Google结果页隐藏其原生搜索和分类栏。输入框悬停不显示快�
 标签上的 × 关闭；双指按压标签空白处或点左下角 + 新建进程。底栏始终停在窗口底部，只改变
 高度，不占用工作区宽度。关闭底栏只隐藏界面，已有进程继续运行，再次展开直接回到标签和
 页面。终端页面不添加额外标题、状态条或工具栏；保留终端本身的提示符与输出。Side Agent
-页面同样只有白底、左对齐的文字与一个 `%` 提示符，输入回车后回答接在下面。
+页面使用左对齐的文字和一个 `%` 提示符，回车后回答接在下面。拖入或粘贴附件时，`ComposerAttachmentStrip` 在上方显示预览，清空后收起。
 后台进程和文件回调应支持取消，并验证当前项目/连接，拒绝把晚到结果写入另一个项目。
 
 ## 6. 最小示例
@@ -282,6 +280,8 @@ HMR 只替换通过下列契约编写的本机 Agent 插件，在当前对话的
   哈希防误载，命名空间和生命周期防意外冲突；它们不审计恶意代码，也不能回滚未按契约执行的外部副作用。
 
 ## 10. Workflow 与 Agent 工具插件
+
+`codex` 是本机 GPT 主对话的可选能力，提供 `web_search`、`image_gen` 和 `codex_apps`。调用应用前必须经原生确认，生图原图按对话保存。凭据、工具和取消的处理见 [Harness](../../runtime/harness/README.md#codex-工具)。
 
 开发入口为 `skills/f-workflow-plugins/SKILL.md`；原生界面和素材规则见 `skills/f-plugins/SKILL.md`。
 Workflow 通过 Cordis Service、依赖和 effect 接入，不加载 Swift UI。旧专家投票、双审批、JavaScript

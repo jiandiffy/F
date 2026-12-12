@@ -13,6 +13,7 @@ import { mountBrowser } from '../../../packages/browser-use/agent/index.mjs';
 import { mountWorkspaces } from '../../../packages/data-base/agent/workspaces.mjs';
 import { mountTaskScheduler } from '../../../packages/task-scheduler/agent/index.mjs';
 import { mountComputerUse } from '../../../packages/computer-use/agent/index.mjs';
+import { mountCodex } from './codex/index.mjs';
 import { loadProfile } from './profile.mjs';
 
 export async function startHarness(pi, { adapters = [], root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..'), dataRoot, remoteFileSystem } = {}) {
@@ -25,7 +26,10 @@ export async function startHarness(pi, { adapters = [], root = path.resolve(path
   await mountWorkspaces(ctx, { directory: dataRoot && path.join(dataRoot, 'workspaces') });
   if (!disabled.has('subagent')) await mountSubagents(ctx, { cli: path.join(root, 'runtime/agent/bin/f'), dataRoot: directory, maxDepth: 2, maxConcurrentAgents: 4,
     sharedPlugins: () => (ctx.get('pluginHmr')?.status() ?? []).filter(p=>p.state==='active').map(({id,path,sha256})=>({id,path,sha256})),
-    sharedCapabilities: () => (ctx.get('bus')?.catalog() ?? []).filter(c=>c.name!=='core' && c.tools.some(name=>ctx.get('bus').isActive(name))).map(c=>c.name),
+    // Children run on the fixed CBI model and have no interactive approval window.
+    sharedCapabilities: () => (ctx.get('bus')?.catalog() ?? [])
+      .filter(c => c.name !== 'core' && c.name !== 'codex' && c.tools.some(name => ctx.get('bus').isActive(name)))
+      .map(c => c.name),
     deliverMessage(parent, childId, text) {
       if (pi.getHarnessSessionId() !== parent.sessionManager.getSessionId()) return;
       pi.sendMessage({ customType: 'agent-message', display: true, content: text, details: { senderSessionId: childId, source: 'agent-message' } }, { triggerTurn: true, deliverAs: 'steer' });
@@ -45,6 +49,9 @@ export async function startHarness(pi, { adapters = [], root = path.resolve(path
   if (!disabled.has('browser')) await mountBrowser(ctx);
   if (!disabled.has('task-scheduler')) await mountTaskScheduler(ctx, { directory: dataRoot && path.join(dataRoot, 'tasks') });
   if (!disabled.has('computer-use')) await mountComputerUse(ctx);
+  if (!disabled.has('codex') && !process.env.F_REMOTE_PROJECT && !Number(process.env.F_AGENT_DEPTH ?? 0)) {
+    await mountCodex(ctx, { root });
+  }
   await mountAIOS(ctx, { root, enabled: !disabled.has('aios'), dataRoot: dataRoot && path.join(dataRoot, '../bus') });
   await mountPluginHmr(ctx);
   if (Number(process.env.F_AGENT_DEPTH ?? 0)>0 && process.env.F_INHERITED_HMR) {

@@ -542,7 +542,7 @@ func pluginToggleChecks() {    let defaults = UserDefaults.standard
     let menus = AppDelegate()
     rootView.onPluginsChanged = { menus.menusForTest(rootView) }
     menus.menusForTest(rootView)
-    expect(Set(menus.appMenuTitlesForTest) == ["画板", "版本", "Daily Paper", "Gmail", "浏览器"] && Set(menus.checkedPluginsForTest) == ["whiteboard", "terminal", "side-agent", "skills", "subagent", "workflow", "files", "versions", "aios", "datasets", "daily-paper", "gmail", "browser", "task-scheduler", "computer-use"], "application menus and checked plugin states")
+    expect(Set(menus.appMenuTitlesForTest) == ["画板", "版本", "Daily Paper", "Gmail", "浏览器"] && Set(menus.checkedPluginsForTest) == ["whiteboard", "terminal", "side-agent", "skills", "subagent", "workflow", "files", "versions", "aios", "datasets", "daily-paper", "gmail", "browser", "task-scheduler", "computer-use", "codex"], "application menus and checked plugin states")
     rootView.plugins.setEnabled("whiteboard", false)
     expect(!rootView.appRowsForTest.contains("whiteboard") && Set(menus.appMenuTitlesForTest) == ["版本", "Daily Paper", "Gmail", "浏览器"] && rootView.visibleAppForTest == nil, "disabled board disappears from application list, menus and workspace")
     expect(!rootView.boardForTest.watchingForPluginTest, "disabled board stops polling")
@@ -733,7 +733,7 @@ func configAndLifecycle() {
     expect(contextView.pageTextForTest == "% ", "stopping an idle side agent keeps the single prompt")
 
     let builtins = BuiltInPlugins.make(project: root)
-    expect(builtins.plugins.map(\.id) == ["whiteboard", "terminal", "ssh", "side-agent", "files", "versions", "browser", "daily-paper", "gmail", "aios", "datasets", "skills", "subagent", "workflow", "task-scheduler", "computer-use"], "built-in module registration")
+    expect(builtins.plugins.map(\.id) == ["whiteboard", "terminal", "ssh", "side-agent", "files", "versions", "browser", "daily-paper", "gmail", "aios", "datasets", "skills", "subagent", "workflow", "task-scheduler", "computer-use", "codex"], "built-in module registration")
     expect(builtins.plugin("gmail")?.projectAssociation == .independent && builtins.plugin("gmail")?.placement == .workspace, "Gmail has an independent mailbox workspace")
     expect(builtins.plugin("ssh")?.sidebarView is RemoteBrowserView, "SSH sidebar is provided through plugin contract")
     expect((builtins.plugin("side-agent") as? FProcessProvider)?.processDefaultName == "side agent", "side agent exposes its default process name")

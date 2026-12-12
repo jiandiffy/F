@@ -20,6 +20,7 @@ enum BuiltInPlugins {
         registry.register(AgentCapabilityPlugin(id: "workflow", title: "Workflow", requires: ["plugin.subagent"]))
         registry.register(AgentCapabilityPlugin(id: "task-scheduler", title: "定时任务"))
         registry.register(AgentCapabilityPlugin(id: "computer-use", title: "桌面操作"))
+        registry.register(AgentCapabilityPlugin(id: "codex", title: "Codex 工具"))
         return registry
     }
 }

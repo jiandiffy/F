@@ -189,13 +189,51 @@
     if (force || remain < 180) window.scrollTo(0, doc.scrollHeight);
   }
 
-  function addUser(text) {
+  function addUser(text, images, files) {
     var msg = el('div', 'msg user');
     var bubble = el('div', 'bubble');
-    bubble.textContent = text;
+    (files || []).forEach(function (name) {
+      if (typeof name !== 'string' || !name) return;
+      var file = el('span', 'bubble-file');
+      file.textContent = name;
+      file.title = name;
+      bubble.appendChild(file);
+    });
+    (images || []).forEach(function (src) {
+      if (typeof src !== 'string' || src.indexOf('data:image/') !== 0) return;
+      var image = el('img', 'bubble-image');
+      image.src = src;
+      image.alt = '附加图片';
+      image.loading = 'lazy';
+      bubble.appendChild(image);
+    });
+    if (text) {
+      var paragraph = el('span', 'bubble-text');
+      paragraph.textContent = text;
+      bubble.appendChild(paragraph);
+    }
     msg.appendChild(bubble);
     root.appendChild(msg);
     scrollToBottom(true);
+  }
+
+  function addGeneratedImage(id, preview) {
+    if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/i.test(id)) return;
+    var msg = el('div', 'msg assistant');
+    var link = el('a', 'generated-image');
+    link.href = 'f-image://' + id;
+    if (typeof preview === 'string' && preview.indexOf('data:image/') === 0) {
+      var image = el('img', 'bubble-image');
+      image.src = preview;
+      image.alt = '查看原图';
+      image.loading = 'lazy';
+      link.appendChild(image);
+    } else {
+      link.textContent = '查看原图';
+    }
+    msg.appendChild(link);
+    root.appendChild(msg);
+    scrollToBottom(false);
   }
 
   function addAssistant(text) {
@@ -204,6 +242,34 @@
     renderMarkdown(content, text);
     msg.appendChild(content);
     root.appendChild(msg);
+  }
+
+  // 进度行：只在关键节点出现，例如“正在思考…”或“正在运行命令…”。
+  var activity = null;
+  var activityText = null;
+
+  function clearActivity() {
+    if (activity && activity.parentNode) activity.parentNode.removeChild(activity);
+    activity = null;
+    activityText = null;
+  }
+
+  function setActivity(text) {
+    if (!text) { clearActivity(); return; }
+    if (!activity) {
+      activity = el('div', 'activity');
+      activity.setAttribute('role', 'status');
+      activity.setAttribute('aria-live', 'polite');
+      var dots = el('span', 'activity-dots');
+      for (var i = 0; i < 3; i++) dots.appendChild(el('i'));
+      activityText = el('span', 'activity-text');
+      activity.appendChild(dots);
+      activity.appendChild(activityText);
+    }
+    activityText.textContent = text;
+    // 新消息可能已经追加在后面，把进度行放回末尾。
+    root.appendChild(activity);
+    scrollToBottom(false);
   }
 
   window.F = {
@@ -215,19 +281,25 @@
     },
 
     setMessages: function (list) {
+      clearActivity();
       root.innerHTML = '';
       (list || []).forEach(function (m) {
-        if (m.role === 'user') addUser(m.text);
+        if (m.role === 'user') addUser(m.text, m.images, m.files);
+        else if (m.role === 'image') addGeneratedImage(m.id, m.preview);
         else if (m.role === 'assistant') addAssistant(m.text);
       });
       requestAnimationFrame(function () { scrollToBottom(true); });
     },
 
     addUser: addUser,
+    addGeneratedImage: addGeneratedImage,
     addUpdateNotice: function (text) { addAssistant(text); scrollToBottom(true); },
+    setActivity: setActivity,
+    clearActivity: clearActivity,
 
     // Native code publishes one completed answer after agent_settled.
     endAssistant: function (text) {
+      clearActivity();
       addAssistant(text);
       scrollToBottom(false);
     },
@@ -239,11 +311,10 @@
       scrollToBottom(true);
     },
 
-    // 额度用尽：淡灰色、居中换行显示在主对话框里，不打断对话流
-    showCapacityReached: function (detail) {
-      var n = el('div', 'notice');
-      var title = el('div', 'notice-title');
-      title.textContent = '! capacity reached';
+    showCapacityReached: function (detail, summary) {
+      var n = el('details', 'notice');
+      var title = el('summary', 'notice-title');
+      title.textContent = summary || '模型额度不足，请切换模型';
       n.appendChild(title);
       if (detail) {
         var d = el('div', 'notice-detail');

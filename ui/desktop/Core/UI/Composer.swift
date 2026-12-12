@@ -1,9 +1,5 @@
 import AppKit
-import AVKit
-import PDFKit
-import QuickLookUI
 import UniformTypeIdentifiers
-import WebKit
 
 // MARK: - 模型 / 思考强度选择
 
@@ -129,7 +125,7 @@ final class AgentOptionsBar: NSView {
 // MARK: - 玻璃输入框
 
 /// Enter 发送，Shift+Enter 换行（输入法组合中不触发发送）
-final class ComposerTextView: NSTextView {
+final class ComposerTextView: AttachmentTextView {
     // Each prompt editor owns its undo history, not the window's file editors
     // or another project's composer.
     private let inputUndoManager = UndoManager()
@@ -201,11 +197,23 @@ final class GlassComposer: NSView, NSTextViewDelegate {
     private(set) var modelName = "pi"
     private(set) var thinkingLevel = "high"
     var onOptionsChanged: ((String, String) -> Void)?
-    var canSend = true
+    var canSend = true {
+        didSet {
+            attachmentButton.isEnabled = canSend
+            attachmentStrip.enabled = canSend
+        }
+    }
+    var isRemote: (() -> Bool)? {
+        didSet { attachmentStrip.isRemote = isRemote }
+    }
     var showsOptions = true {
         didSet { optionsBar.isHidden = !showsOptions; needsLayout = true }
     }
-    var onSend: ((String) -> Void)?
+    var onSend: ((String, [PromptAttachment]) -> Void)?
+    /// 拖入文件夹时交回宿主，保持原来的“拖文件夹新建对话”。
+    var onFolderDrop: ((URL) -> Void)? {
+        didSet { attachmentStrip.onFolderDrop = onFolderDrop }
+    }
     var onSizeChange: (() -> Void)?
     var onModelClick: (() -> Void)?
     var onThinkingClick: (() -> Void)?
@@ -217,11 +225,24 @@ final class GlassComposer: NSView, NSTextViewDelegate {
     var onEmptySubmit: (() -> Void)?
 
     private let glass: NSView
+    private let shade = NSView()
     private let scrollView = NSScrollView()
     private let textView = ComposerTextView(frame: .zero)
     private let optionsBar = AgentOptionsBar()
     private let queueView = PromptQueueView()
+    private let attachmentStrip = ComposerAttachmentStrip()
+    private let attachmentButton = NSButton()
     private let font = NSFont.systemFont(ofSize: 13.5)
+
+    var attachments: [PromptAttachment] { attachmentStrip.items }
+    var attachmentCount: Int { attachments.count }
+    var draft: ComposerDraft {
+        get { ComposerDraft(text: draftText, attachments: attachments) }
+        set {
+            draftText = newValue.text
+            attachmentStrip.update(newValue.attachments)
+        }
+    }
 
     override init(frame frameRect: NSRect) {
         glass = makeGlassView(cornerRadius: 22, material: .hudWindow)
@@ -230,6 +251,12 @@ final class GlassComposer: NSView, NSTextViewDelegate {
         glass.frame = bounds
         glass.autoresizingMask = [.width, .height]
         addSubview(glass)
+        // 玻璃可能映出浅色画布，深色模式下给文字和预览保留足够对比度。
+        shade.wantsLayer = true
+        shade.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.66).cgColor
+        shade.layer?.cornerRadius = 22
+        shade.isHidden = !ThemeColors.isDark(effectiveAppearance)
+        addSubview(shade)
 
         scrollView.drawsBackground = false
         scrollView.hasVerticalScroller = true
@@ -248,6 +275,21 @@ final class GlassComposer: NSView, NSTextViewDelegate {
         queueView.onDelete = { [weak self] id in self?.onQueueDelete?(id) }
         queueView.onEditing = { [weak self] id, editing in self?.onQueueEditing?(id, editing) }
         addSubview(queueView)
+
+        attachmentButton.image = NSImage(systemSymbolName: "paperclip", accessibilityDescription: "添加文件")
+        attachmentButton.isBordered = false
+        attachmentButton.contentTintColor = .secondaryLabelColor
+        attachmentButton.toolTip = "添加文件"
+        attachmentButton.setAccessibilityLabel("添加文件")
+        attachmentButton.target = self
+        attachmentButton.action = #selector(chooseFiles)
+        addSubview(attachmentButton)
+        attachmentStrip.onChange = { [weak self] in
+            self?.needsLayout = true
+            self?.onSizeChange?()
+        }
+        addSubview(attachmentStrip)
+        registerForDraggedTypes(ComposerAttachmentStrip.types)
 
         textView.isRichText = false
         textView.allowsUndo = true
@@ -271,31 +313,38 @@ final class GlassComposer: NSView, NSTextViewDelegate {
         textView.delegate = self
         textView.onPlainReturn = { [weak self] in self?.submit() }
         textView.onHistory = { [weak self] older in self?.recallHistory(older: older) ?? false }
+        textView.attachmentStrip = attachmentStrip
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        shade.isHidden = !ThemeColors.isDark(effectiveAppearance)
+    }
+
     override func layout() {
         super.layout()
-        let barWidth = min(optionsBar.fittingWidth(), max(0, bounds.width - 28))
+        attachmentButton.frame = NSRect(x: 13, y: 5, width: 24, height: 22)
+        let barWidth = min(optionsBar.fittingWidth(), max(0, bounds.width - 54))
         optionsBar.frame = NSRect(x: bounds.width - barWidth - 12, y: 7, width: barWidth, height: 18)
 
-        let scrollY: CGFloat = showsOptions ? 29 : 6
+        let scrollY: CGFloat = 29
         // 排队项排在文字输入区上方，整个玻璃随之变高
-        let queued = min(queueHeight(forWidth: bounds.width), max(0, bounds.height - 74))
+        let queued = min(queueHeight(forWidth: bounds.width), max(0, bounds.height - 74 - attachmentHeight))
         glass.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - queued))
+        shade.frame = glass.frame
         if queued > 0 {
             queueView.frame = NSRect(x: 12, y: bounds.height - queued + 4,
-                                     width: max(0, bounds.width - 24), height: queued - 8)
+                                     width: max(0, bounds.width - 24), height: max(0, queued - 8))
         } else {
             queueView.frame = .zero
         }
-        scrollView.frame = NSRect(
-            x: 6,
-            y: scrollY,
-            width: bounds.width - 12,
-            height: max(0, bounds.height - scrollY - 6 - queued)
-        )
+        let stripHeight = attachmentHeight
+        let top = glass.frame.maxY - 6
+        attachmentStrip.frame = NSRect(x: 14, y: top - stripHeight, width: max(0, bounds.width - 28), height: stripHeight)
+        scrollView.frame = NSRect(x: 6, y: scrollY, width: max(0, bounds.width - 12),
+                                  height: max(0, top - stripHeight - scrollY))
 
         let width = scrollView.contentView.bounds.width
         if width > 0 {
@@ -320,9 +369,11 @@ final class GlassComposer: NSView, NSTextViewDelegate {
             with: NSSize(width: textWidth, height: CGFloat.greatestFiniteMagnitude),
             options: [.usesLineFragmentOrigin, .usesFontLeading]
         )
-        let chrome = (showsOptions ? 29 : 6) + 6 + inset.height * 2
-        return min(180, max(74, ceil(bounds.height) + chrome + 1)) + queueHeight(forWidth: width)
+        let chrome = 29 + 6 + inset.height * 2
+        return min(180, max(74, ceil(bounds.height) + chrome + 1)) + attachmentHeight + queueHeight(forWidth: width)
     }
+
+    private var attachmentHeight: CGFloat { attachmentStrip.isHidden ? 0 : ComposerAttachmentStrip.height }
 
     /// 排队区额外占用的高度（0 表示没有排队项）。
     private func queueHeight(forWidth width: CGFloat) -> CGFloat {
@@ -340,7 +391,7 @@ final class GlassComposer: NSView, NSTextViewDelegate {
     func layoutFrame(in bounds: NSRect) -> NSRect {
         let width = min(640, max(0, bounds.width - 96))
         return NSRect(x: max(12, bounds.width - width - 24), y: 20,
-                      width: width, height: min(height(forWidth: width), max(74, bounds.height - 104)))
+                      width: width, height: min(height(forWidth: width), max(74 + attachmentHeight, bounds.height - 104)))
     }
 
     func setModel(_ name: String) {
@@ -422,298 +473,54 @@ final class GlassComposer: NSView, NSTextViewDelegate {
     }
 
     private func submit() {
-        guard canSend else { return }
+        guard canSend, attachmentStrip.validate() else { return }
         let text = textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { onEmptySubmit?(); return }
-        history?.record(text)
-        historyIndex = nil
-        replaceInput("")
-        onSend?(text)
+        let items = attachments
+        guard !text.isEmpty || !items.isEmpty else { onEmptySubmit?(); return }
+        guard let onSend else { return }
+        if !text.isEmpty { history?.record(text) }
+        draft = ComposerDraft()
+        onSend(text, items)
+    }
+
+    func restoreAttachments(_ items: [PromptAttachment]) { attachmentStrip.append(items) }
+    func clearAttachments() { attachmentStrip.update([]) }
+
+    func relocateFiles(from source: URL, to target: URL) {
+        let moved = attachments.relocatingFiles(from: source, to: target)
+        if attachments != moved { attachmentStrip.update(moved) }
+    }
+
+    @objc private func chooseFiles() {
+        guard canSend, let window else { return }
+        let panel = NSOpenPanel()
+        panel.title = "添加文件"
+        panel.prompt = "添加"
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowsMultipleSelection = true
+        if isRemote?() == true { panel.allowedContentTypes = [.image] }
+        let owner = history
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard let self, self.history === owner, self.canSend, response == .OK else { return }
+            self.attachmentStrip.add(panel.urls)
+            self.focus()
+        }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        attachmentStrip.accepts(sender.draggingPasteboard) ? .copy : []
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { draggingEntered(sender) }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        attachmentStrip.accepts(sender.draggingPasteboard)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let received = attachmentStrip.receive(sender.draggingPasteboard, drop: true)
+        if received && !isHiddenOrHasHiddenAncestor { focus() }
+        return received
     }
 }
-
-// MARK: - 待发送队列
-
-/// 排队中的一条 prompt。
-struct QueuedPrompt: Equatable, Codable {
-    let id: Int
-    var text: String
-    var isWhiteboard = false
-}
-
-/// AppKit's begin-edit notification arrives on the first change; hold dispatch from focus onward.
-final class QueuedPromptTextField: NSTextField {
-    var onEditorFocus: (() -> Void)?
-
-    override func mouseDown(with event: NSEvent) {
-        onEditorFocus?()
-        super.mouseDown(with: event)
-    }
-
-    override func selectText(_ sender: Any?) {
-        super.selectText(sender)
-        if currentEditor() != nil { onEditorFocus?() }
-    }
-
-    override func becomeFirstResponder() -> Bool {
-        let accepted = super.becomeFirstResponder()
-        if accepted { onEditorFocus?() }
-        return accepted
-    }
-}
-
-/// 符号插队、文字原位编辑、右侧删除；每行始终对应同一条指令。
-final class QueuedPromptRow: NSView, NSTextFieldDelegate {
-    static let height: CGFloat = 24
-
-    var onTap: (() -> Void)?
-    var onEdit: ((String) -> Void)?
-    var onDelete: (() -> Void)?
-    var onEditing: ((Bool) -> Void)?
-    private(set) var isEditing = false
-    private var committedText = ""
-
-    private let symbolLabel = NSButton(title: "↳", target: nil, action: nil)
-    private let textLabel = QueuedPromptTextField(string: "")
-    private let deleteButton = NSButton(title: "×", target: nil, action: nil)
-    private var tracking: NSTrackingArea?
-    private var hovered = false {
-        didSet { if hovered != oldValue { updateBackground() } }
-    }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        wantsLayer = true
-        layer?.cornerRadius = 8
-        layer?.cornerCurve = .continuous
-        updateBackground()
-
-        symbolLabel.font = .systemFont(ofSize: 12)
-        symbolLabel.isBordered = false
-        symbolLabel.contentTintColor = .tertiaryLabelColor
-        symbolLabel.target = self
-        symbolLabel.action = #selector(sendNow)
-        symbolLabel.toolTip = "打断当前任务并执行这条指令"
-        symbolLabel.alignment = .center
-        addSubview(symbolLabel)
-
-        textLabel.isBordered = false
-        textLabel.drawsBackground = false
-        textLabel.isEditable = true
-        textLabel.isSelectable = true
-        textLabel.focusRingType = .none
-        textLabel.delegate = self
-        textLabel.onEditorFocus = { [weak self] in self?.beginEditing() }
-        textLabel.toolTip = "点击编辑；Enter 保存，Esc 取消"
-        textLabel.setAccessibilityLabel("编辑排队指令")
-        textLabel.font = .systemFont(ofSize: 12.5)
-        textLabel.textColor = .secondaryLabelColor
-        textLabel.lineBreakMode = .byTruncatingTail
-        textLabel.maximumNumberOfLines = 1
-        addSubview(textLabel)
-
-        deleteButton.isBordered = false
-        deleteButton.font = .systemFont(ofSize: 14)
-        deleteButton.contentTintColor = .tertiaryLabelColor
-        deleteButton.target = self
-        deleteButton.action = #selector(deletePrompt)
-        deleteButton.toolTip = "删除这条排队指令"
-        deleteButton.setAccessibilityLabel("删除排队指令")
-        addSubview(deleteButton)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func setText(_ value: String) {
-        guard !isEditing else { return }
-        committedText = value
-        textLabel.stringValue = value
-        symbolLabel.setAccessibilityLabel("立即执行：" + value)
-    }
-
-    private func beginEditing() {
-        guard !isEditing else { return }
-        isEditing = true
-        onEditing?(true)
-    }
-
-    func control(_ control: NSControl, textShouldBeginEditing fieldEditor: NSText) -> Bool {
-        beginEditing()
-        return true
-    }
-
-    func controlTextDidBeginEditing(_ notification: Notification) { beginEditing() }
-
-    func controlTextDidEndEditing(_ notification: Notification) { finishEditing() }
-
-    private func finishEditing(cancel: Bool = false) {
-        guard isEditing else { return }
-        let value = textLabel.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        isEditing = false
-        if !cancel && !value.isEmpty && value != committedText {
-            committedText = value
-            onEdit?(value)
-        }
-        textLabel.stringValue = committedText
-        onEditing?(false)
-    }
-
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        guard !textView.hasMarkedText() else { return false }
-        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            textLabel.stringValue = textView.string
-            finishEditing()
-            textView.string = committedText
-            window?.makeFirstResponder(nil)
-            return true
-        }
-        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
-            finishEditing(cancel: true)
-            textView.string = committedText
-            window?.makeFirstResponder(nil)
-            return true
-        }
-        return false
-    }
-
-    func cancelEditing() {
-        let editor = textLabel.currentEditor()
-        finishEditing(cancel: true)
-        if let editor { editor.string = committedText; window?.makeFirstResponder(nil) }
-    }
-
-    @objc private func sendNow() {
-        let editor = textLabel.currentEditor()
-        finishEditing()
-        if let editor { editor.string = committedText; window?.makeFirstResponder(nil) }
-        onTap?()
-    }
-    @objc private func deletePrompt() { cancelEditing(); onDelete?() }
-
-    override func layout() {
-        super.layout()
-        let inset: CGFloat = 8
-        let symbolWidth: CGFloat = 14
-        let gap: CGFloat = 6
-        let labelHeight: CGFloat = 17
-        let y = (bounds.height - labelHeight) / 2
-        symbolLabel.frame = NSRect(x: inset, y: y, width: symbolWidth, height: labelHeight)
-        let textX = inset + symbolWidth + gap
-        let deleteWidth: CGFloat = 18
-        textLabel.frame = NSRect(x: textX, y: y, width: max(0, bounds.width - textX - inset - deleteWidth - gap), height: labelHeight)
-        deleteButton.frame = NSRect(x: max(textX, bounds.width - inset - deleteWidth), y: y, width: deleteWidth, height: labelHeight)
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(
-            rect: .zero,
-            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func resetCursorRects() {
-        addCursorRect(symbolLabel.frame, cursor: .pointingHand)
-        addCursorRect(deleteButton.frame, cursor: .pointingHand)
-        addCursorRect(textLabel.frame, cursor: .iBeam)
-    }
-
-    override func mouseEntered(with event: NSEvent) { hovered = true }
-    override func mouseExited(with event: NSEvent) { hovered = false }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        updateBackground()
-    }
-
-    private func updateBackground() {
-        layer?.backgroundColor = (hovered ? ThemeColors.hover : NSColor.clear).cgColor
-    }
-}
-
-/// 输入框上方摞起来的待发送列表。
-final class PromptQueueView: NSView {
-    static let rowGap: CGFloat = 2
-    static let maxRows = 4
-    private final class Document: NSView { override var isFlipped: Bool { true } }
-
-    var onTap: ((Int) -> Void)?
-    var onEdit: ((Int, String) -> Void)?
-    var onDelete: ((Int) -> Void)?
-    var onEditing: ((Int, Bool) -> Void)?
-    private(set) var items: [QueuedPrompt] = []
-    private(set) var paused = false
-    private var rows: [QueuedPromptRow] = []
-    private let scrollView = NSScrollView()
-    private let document = Document()
-    private let pauseHint = NSTextField(labelWithString: "已暂停 · Enter 继续，Ctrl+C 终止，↳ 优先执行")
-
-    override var isFlipped: Bool { true }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        scrollView.drawsBackground = false
-        scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.scrollerStyle = .overlay
-        scrollView.borderType = .noBorder
-        scrollView.documentView = document
-        addSubview(scrollView)
-        pauseHint.font = .systemFont(ofSize: 10.5)
-        pauseHint.textColor = .tertiaryLabelColor
-        pauseHint.lineBreakMode = .byTruncatingTail
-        pauseHint.isHidden = true
-        addSubview(pauseHint)
-    }
-
-    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
-
-    func update(_ newItems: [QueuedPrompt], paused: Bool = false) {
-        // Preserve row identity and its field editor when another prompt arrives.
-        let existing = Dictionary(uniqueKeysWithValues: zip(items, rows).map { ($0.0.id, $0.1) })
-        let retained = Set(newItems.map(\.id))
-        for item in items where !retained.contains(item.id) {
-            existing[item.id]?.cancelEditing()
-            existing[item.id]?.removeFromSuperview()
-        }
-        items = newItems
-        self.paused = paused
-        pauseHint.isHidden = !paused || newItems.isEmpty
-        rows = newItems.map { item in
-            let row = existing[item.id] ?? QueuedPromptRow(frame: .zero)
-            row.setText(item.text)
-            row.onTap = { [weak self] in self?.onTap?(item.id) }
-            row.onEdit = { [weak self] text in self?.onEdit?(item.id, text) }
-            row.onDelete = { [weak self] in self?.onDelete?(item.id) }
-            row.onEditing = { [weak self] editing in self?.onEditing?(item.id, editing) }
-            if row.superview == nil { document.addSubview(row) }
-            return row
-        }
-        needsLayout = true
-    }
-
-    func height(forWidth width: CGFloat) -> CGFloat {
-        let count = min(rows.count, Self.maxRows)
-        guard count > 0 else { return 0 }
-        return CGFloat(count) * QueuedPromptRow.height + CGFloat(count - 1) * Self.rowGap + (paused ? 20 : 0)
-    }
-
-    override func layout() {
-        super.layout()
-        let hint: CGFloat = paused && !items.isEmpty ? 20 : 0
-        scrollView.frame = NSRect(x: 0, y: 0, width: bounds.width, height: max(0, bounds.height - hint))
-        document.frame = NSRect(x: 0, y: 0, width: scrollView.contentSize.width,
-                                height: max(scrollView.contentSize.height, CGFloat(rows.count) * (QueuedPromptRow.height + Self.rowGap)))
-        for (index, row) in rows.enumerated() {
-            row.frame = NSRect(x: 0, y: CGFloat(index) * (QueuedPromptRow.height + Self.rowGap),
-                               width: document.bounds.width, height: QueuedPromptRow.height)
-        }
-        pauseHint.frame = NSRect(x: 8, y: max(0, bounds.height - hint + 2), width: max(0, bounds.width - 16), height: 17)
-    }
-}
-

@@ -1,4 +1,7 @@
 import fs from 'node:fs';
+import { setGlobalProxyFromEnv } from 'node:http';
+import { refreshCatalog } from './gpt-catalog.mjs';
+import { withCodex } from './codex-client.mjs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
@@ -47,6 +50,18 @@ async function authRuntime(source, env = process.env) {
     api: { stream: (...args) => original.stream(...args), streamSimple: (...args) => original.streamSimple(...args) } }));
   return { models, credentials, resolved };
 }
+/** Use Pi's refresh lock and reject an account switch during token resolution. */
+export async function runCodex(mode, signal, run, env = process.env) {
+  const { models, credentials } = await authRuntime('gpt', env);
+  const auth = await models.getAuth('gpt', { signal });
+  const login = await credentials.read('gpt');
+  if (login?.type !== 'oauth' || !login.accountId || !login.access || login.access !== auth?.auth?.apiKey) {
+    throw Error('请在 F 中登录 ChatGPT。');
+  }
+  const tokens = { accessToken: login.access, chatgptAccountId: login.accountId };
+  return withCodex(mode, tokens, signal, api => run(api, login.accountId));
+}
+
 export async function providerStatus(source, options = {}) {
   if (!sources.includes(source)) throw Error('Unknown model source');
   if (source === 'cbc' || source === 'cbi') return { provider: source, authenticated: codebuddyStatus(source, options) };
@@ -106,6 +121,16 @@ export async function saveDPKey(key, { env = process.env, validate = true, fetch
   fs.chmodSync(resolved.auth, 0o600);
   return resolved.auth;
 }
+async function updateModels(signal) {
+  try {
+    const count = await refreshCatalog(runCodex, AbortSignal.any([signal, AbortSignal.timeout(20000)]));
+    return { updated: true, count };
+  } catch (error) {
+    signal.throwIfAborted();
+    return { updated: false, message: '模型列表未更新，请检查网络和 Codex CLI。' };
+  }
+}
+
 export async function loginProvider(source) {
   if (source === 'dp') {
     const key = await readTerminalInput('输入 DeepSeek API key（输入不显示）', { secret: true });
@@ -129,8 +154,8 @@ export async function loginProvider(source) {
         },
       }, { agentName: 'F' });
       fs.chmodSync(resolved.auth, 0o600);
+      return await updateModels(controller.signal);
     } finally { process.removeListener('SIGINT', cancel); }
-    return;
   }
   const resolved = runtimePaths.paths(), directory = profiles.ensureProfile(source);
   const env = { ...network.networkEnv(source), CODEBUDDY_CONFIG_DIR: directory,
@@ -153,17 +178,25 @@ export async function loginProvider(source) {
 }
 async function main() {
   const [command, source] = process.argv.slice(2);
+  if (source === 'gpt') setGlobalProxyFromEnv(network.networkEnv(source));
+  if (source === 'gpt' && command === 'refresh') {
+    process.stdout.write(JSON.stringify(await updateModels(new AbortController().signal)) + '\n');
+    return;
+  }
   if (!sources.includes(source) || !['status', 'login'].includes(command)) throw Error('使用 status/login dp|gpt|cbc|cbi');
   if (command === 'status') { process.stdout.write(JSON.stringify(await providerStatus(source)) + '\n'); return; }
-  await loginProvider(source); loginReceipt(true); process.stdout.write('\r\n登录成功，可以关闭此终端。\r\n');
+  const catalog = await loginProvider(source);
+  loginReceipt(true, catalog);
+  if (catalog && !catalog.updated) process.stdout.write(catalog.message + '\r\n');
+  process.stdout.write('\r\n登录成功，可以关闭此终端。\r\n');
 }
-function loginReceipt(authenticated) {
+function loginReceipt(authenticated, catalog) {
   const file = process.env.F_LOGIN_RESULT_FILE;
   if (!file) return;
   const parent = path.resolve(runtimePaths.paths().data, 'auth/login');
   if (!path.resolve(file).startsWith(parent + path.sep)) throw Error('Invalid login receipt path');
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(file, JSON.stringify({ authenticated }), { flag: 'wx', mode: 0o600 });
+  fs.writeFileSync(file, JSON.stringify({ authenticated, catalog }), { flag: 'wx', mode: 0o600 });
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   main().catch(error => { try { loginReceipt(false); } catch { }

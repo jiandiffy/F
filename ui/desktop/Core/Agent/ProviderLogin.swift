@@ -13,6 +13,10 @@ final class ProviderLogin: NSObject, NSWindowDelegate {
     private var logins: [String: Login] = [:]
     private var checks: [String: [(Bool) -> Void]] = [:]
     private var failedWindows: [NSWindow] = []
+    private var refreshingGPT = false
+    private var checkedGPTThisLaunch = false
+    private var gptLoginCount = 0
+    private(set) var gptLoginWarning: String?
 
     func ensure(_ source: String, relativeTo parent: NSWindow?, completion: @escaping (Bool) -> Void) {
         guard Self.sources.contains(source) else { completion(true); return }
@@ -24,31 +28,69 @@ final class ProviderLogin: NSObject, NSWindowDelegate {
         checks[source] = [completion]
         status(source) { [weak self, weak parent] authenticated in
             guard let self, let waiting = self.checks.removeValue(forKey: source) else { return }
-            if authenticated { waiting.forEach { $0(true) }; return }
+            if authenticated {
+                if source == "gpt", !self.checkedGPTThisLaunch, !self.refreshingGPT {
+                    self.refreshingGPT = true
+                    self.fetchGPTModels { _ in }
+                }
+                waiting.forEach { $0(true) }
+                return
+            }
             self.open(source, relativeTo: parent, completions: waiting)
         }
     }
 
     private func status(_ source: String, completion: @escaping (Bool) -> Void) {
-        guard let cli = PiPaths.cliPath else { completion(false); return }
+        runHelper("status", source) { completion($0["authenticated"] as? Bool == true) }
+    }
+
+    func refreshGPT(relativeTo parent: NSWindow?, failure: @escaping (String) -> Void) {
+        guard !refreshingGPT else { return }
+        refreshingGPT = true
+        let previous = gptLoginCount
+        ensure("gpt", relativeTo: parent) { [weak self] authenticated in
+            guard let self else { return }
+            guard authenticated, previous == self.gptLoginCount else {
+                self.refreshingGPT = false
+                if authenticated, let message = self.gptLoginWarning { failure(message) }
+                return
+            }
+            self.fetchGPTModels(failure: failure)
+        }
+    }
+
+    private func fetchGPTModels(failure: @escaping (String) -> Void) {
+        checkedGPTThisLaunch = true
+        runHelper("refresh", "gpt") { value in
+            self.refreshingGPT = false
+            if value["updated"] as? Bool != true {
+                failure(value["message"] as? String ?? "模型列表未更新。")
+            }
+        }
+    }
+
+    private func runHelper(_ command: String, _ source: String, completion: @escaping ([String: Any]) -> Void) {
+        guard let cli = PiPaths.cliPath else { completion([:]); return }
         let executable = PiPaths.nodeURL(for: cli)
         let helper = URL(fileURLWithPath: cli).resolvingSymlinksInPath().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("scripts/provider-auth.mjs")
         let environment = PiPaths.environment(for: cli, agentDirectory: PiHistory.agentDirectory()?.deletingLastPathComponent())
         DispatchQueue.global(qos: .userInitiated).async {
             let task = Process(), output = Pipe()
-            task.executableURL = executable; task.arguments = [helper.path, "status", source]
+            task.executableURL = executable; task.arguments = [helper.path, command, source]
             task.environment = environment; task.standardOutput = output; task.standardError = FileHandle.nullDevice
-            var authenticated = false
+            var response: [String: Any] = [:]
             do {
                 try task.run()
                 let data = output.fileHandleForReading.readDataToEndOfFile(); task.waitUntilExit()
                 if task.terminationStatus == 0,
                    let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    authenticated = value["authenticated"] as? Bool ?? false
+                    response = value
                 }
-            } catch { }
-            DispatchQueue.main.async { completion(authenticated) }
+            } catch {
+                // The caller treats an unavailable helper as an unsuccessful check.
+            }
+            DispatchQueue.main.async { [response] in completion(response) }
         }
     }
 
@@ -80,6 +122,11 @@ final class ProviderLogin: NSObject, NSWindowDelegate {
         guard let pending = logins[source] else { return }
         let value = (try? Data(contentsOf: pending.receipt)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
         guard value?["authenticated"] as? Bool == true else { complete(source, authenticated: false); return }
+        if source == "gpt" {
+            checkedGPTThisLaunch = true
+            gptLoginCount += 1
+            gptLoginWarning = (value?["catalog"] as? [String: Any])?["message"] as? String
+        }
         status(source) { [weak self] authenticated in
             self?.complete(source, authenticated: authenticated)
         }

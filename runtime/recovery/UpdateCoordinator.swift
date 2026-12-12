@@ -16,6 +16,16 @@ struct UpdateResume: Codable {
     var background: [UpdateResume]?
     var boardID: String?
     var interruption: ConversationInterruption?
+    var mainAttachments: [PromptAttachment]?
+    var boardAttachments: [PromptAttachment]?
+
+    var overlayDraft: ComposerDraft {
+        get { ComposerDraft(text: boardDraft, attachments: boardAttachments ?? []) }
+        set {
+            boardDraft = newValue.text
+            boardAttachments = newValue.attachments
+        }
+    }
 }
 
 /// A durable continuation, not a snapshot of the model's private reasoning or OS processes.

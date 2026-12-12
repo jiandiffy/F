@@ -103,9 +103,12 @@ func historyChecks() {
     let store = PromptHistory(project: projects[0])
     let composer = GlassComposer(frame: NSRect(x: 0, y: 0, width: 600, height: 120))
     composer.history = store
+    var sent: [String] = []
+    composer.onSend = { text, _ in sent.append(text) }
     composer.layoutSubtreeIfNeeded()
     composer.typeForStress("中文一")
     composer.typeForStress("中文二")
+    require(sent == ["中文一", "中文二"] && composer.draftText.isEmpty, "only dispatched prompts enter history")
     composer.draftText = "未发送草稿"
     composer.arrowForStress(older: true); require(composer.draftText == "中文二", "Up recalls latest")
     composer.arrowForStress(older: true); require(composer.draftText == "中文一", "Up recalls older")
@@ -193,8 +196,13 @@ func sameFolderConversationChecks(_ done: @escaping () -> Void) {
             try! JSONSerialization.data(withJSONObject: scene).write(to: file, options: .atomic)
         }
         save(a, "aios-diagram"); save(b, "agent-diagram")
+        let boardFiles: [PromptAttachment] = [.file(PromptFile(path: b.boardDirectory.appendingPathComponent("scene.json").path))]
+        let mainFiles: [PromptAttachment] = [.file(PromptFile(path: a.boardDirectory.appendingPathComponent("scene.json").path))]
         ui.boardForStress.inputForStress.draftText = "agent board draft"
+        ui.boardForStress.inputForStress.restoreAttachments(boardFiles)
         ui.openChatForStress(first)
+        require(ui.boardForStress.inputForStress.attachments.isEmpty, "same-cwd conversations do not share board attachments")
+        a.composerForStress.restoreAttachments(mainFiles)
         ui.boardForStress.inputForStress.draftText = "aios board draft"
         for i in 0..<200 { ui.openChatForStress(i % 2 == 0 ? first : second) }
         ui.openChatForStress(first)
@@ -222,7 +230,11 @@ func sameFolderConversationChecks(_ done: @escaping () -> Void) {
                                 let restoredB = restored.viewsForStress.first { $0.boardID == b.boardID }!
                                 restored.selectViewForStress(restoredA)
                                 require(restored.boardForStress.inputForStress.draftText == "aios board draft", "AIOS board draft survives same-cwd restart")
+                                require(restoredA.composerForStress.attachments == mainFiles && restored.boardForStress.inputForStress.attachments.isEmpty,
+                                        "main draft retains its files after restart")
                                 restored.selectViewForStress(restoredB)
+                                require(restoredB.composerForStress.attachments.isEmpty && restored.boardForStress.inputForStress.attachments == boardFiles,
+                                        "overlay attachments remain with their conversation")
                                 require(restored.boardForStress.inputForStress.draftText == "agent board draft", "agent board draft survives same-cwd restart")
                                 restored.shutdownPlugins()
                                 a.stopForStress(); b.stopForStress(); ui.shutdownPlugins()

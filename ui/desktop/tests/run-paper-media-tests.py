@@ -27,6 +27,13 @@ TESTS = r"""
     });
   }
   ok(F.ready, 'production scripts loaded under CSP');
+  var generated = {role: 'image', id: '12345678-1234-1234-1234-123456789abc', preview: 'data:image/png;base64,iVBORw0KGgo='};
+  F.addGeneratedImage(generated.id, generated.preview);
+  ok(q('.generated-image img') && q('.generated-image').protocol === 'f-image:', 'native generated image link');
+  F.setMessages([generated, {role: 'assistant', text: 'done'}]);
+  ok(count('.generated-image img') === 1 && q('.content').textContent.includes('done'), 'image and final answer on reload');
+  F.addGeneratedImage('../other.png', generated.preview);
+  ok(count('.generated-image') === 1, 'image references cannot be file paths');
   show('# Title\n\n**bold** and *emphasis* and ~~deleted~~ `inline`\n\n> quote\n\n3. three\n4. four\n\n- [x] done\n- [ ] todo\n\n| A | B |\n| :--- | ---: |\n| a | b |\n\n```js\nconst x = "<script>";\n```\n\n[paper](https://arxiv.org/abs/2601.00001)');
   ok(q('h1').textContent === 'Title' && q('strong') && q('em') && q('del'), 'Markdown headings/emphasis preserved');
   ok(q('blockquote') && q('ol').start === 3 && count('li') === 4, 'Markdown quote and list numbering preserved');
@@ -88,9 +95,17 @@ TESTS = r"""
   ok(!q('video, img, iframe, button') && count('a') === 2, 'unknown video hosts and project pages remain explicit normal links');
   F.setMessages([{role:'user',text:'<img src=x onerror=alert(1)>'}]);
   ok(!q('img') && q('.bubble').textContent.includes('<img'), 'user text is never HTML');
+  F.setMessages([{role:'user', text:'阅读', files:['<img onerror=alert(1)>.md', '报告.pdf']}]);
+  ok(!q('img') && count('.bubble-file') === 2 && q('.bubble-file').textContent === '<img onerror=alert(1)>.md', 'file names stay text');
+  ok(q('.bubble').lastElementChild.textContent === '阅读', 'files appear above prompt text');
+  F.addUser('', [], ['单独.csv']);
+  ok(count('.bubble') === 2 && count('.bubble-file') === 3, 'file-only live prompt');
   F.setTheme('dark'); ok(document.documentElement.classList.contains('theme-dark'), 'theme API retained');
   F.showError('<script>bad</script>'); F.showCapacityReached('detail');
   ok(q('.error').textContent.includes('<script>') && q('.notice-detail'), 'existing error and capacity APIs retained');
+  ok(q('details.notice') && !q('.notice').open, 'diagnostic details collapse by default');
+  q('.notice-title').click();
+  ok(q('.notice').open && q('.notice-detail').textContent === 'detail', 'diagnostic details remain accessible');
   var csp = document.querySelector('meta[http-equiv="Content-Security-Policy"]').content;
   ok(csp.includes("frame-src 'none'") && csp.includes("connect-src 'none'") && !csp.includes('img-src *'), 'CSP denies frames/connect and limits image hosts');
   return JSON.stringify({passed:checks.length, checks:checks, network:'blocked by test host; remote availability/playback not tested'});
@@ -177,7 +192,7 @@ def main():
         source = work / 'main.swift'
         source.write_text(SWIFT.replace('__TESTS__', base64.b64encode(TESTS.encode()).decode()))
         binary = work / 'paper-media-tests'
-        subprocess.run(['swiftc', '-module-cache-path', str(work / 'module-cache'), str(source), '-o', str(binary)], check=True, timeout=90)
+        subprocess.run(['swiftc', str(source), '-o', str(binary)], check=True, timeout=90)
         result = subprocess.run([str(binary), str(resources)], timeout=35, capture_output=True, text=True)
         print(result.stdout, end='')
         if result.stderr:

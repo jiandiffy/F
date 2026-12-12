@@ -82,7 +82,7 @@ final class RootView: NSView {
     private var whiteboardView: WhiteboardView { whiteboardPlugin.board }
     private var darkTheme = false
     private var lastActivitySignature = ""
-    private var boardDrafts: [String: String] = [:]
+    private var boardDrafts: [String: ComposerDraft] = [:]
     private var initialConversationAvailable = true
 
     private var projectURL = ProjectStore.initial()
@@ -149,11 +149,12 @@ final class RootView: NSView {
         whiteboardView.composer = overlayDock.composer
         overlayDock.messagesProvider = { [weak self] in self?.activeConversation.recentMessages() ?? [] }
         overlayDock.onSizeChange = { [weak self] in self?.needsLayout = true }
-        overlayDock.composer.onSend = { [weak self] text in
+        overlayDock.composer.onSend = { [weak self] text, attachments in
             guard let self else { return }
-            if case .application("whiteboard") = self.mode { self.activeConversation.askWhiteboard(text) }
-            else { self.activeConversation.askFromOverlay(text) }
+            if case .application("whiteboard") = self.mode { self.activeConversation.askWhiteboard(text, attachments: attachments) }
+            else { self.activeConversation.askFromOverlay(text, attachments: attachments) }
         }
+        overlayDock.composer.onFolderDrop = { [weak self] url in self?.openDroppedFolder(url) }
         whiteboardView.onComposerVisibility = { [weak self] hidden in self?.overlayDock.setComposerHidden(hidden) }
         bottomPanel.addSubview(bottomHost)
         refreshRightSidebar()
@@ -353,10 +354,10 @@ final class RootView: NSView {
     func prepareUpdateResume(id: String, announcement: String) -> UpdateResume {
         var resume = conversationView.updateResume(id: id, announcement: announcement)
         resume.project = projectURL.path
-        resume.boardDraft = whiteboardView.draftText
+        resume.overlayDraft = overlayDock.composer.draft
         resume.background = conversations.values.filter { $0 !== activeConversation }.map { view in
             var state = view.updateResume(id: id, announcement: "")
-            state.boardDraft = boardDrafts[view.workspaceKey] ?? ""
+            state.overlayDraft = boardDrafts[view.workspaceKey] ?? ComposerDraft()
             return state
         }
         return resume
@@ -367,12 +368,12 @@ final class RootView: NSView {
         activateConversation(conversation(for: project, session: resume.session, boardID: resume.boardID))
         setProject(project)
         conversationView.restoreUpdate(resume)
-        whiteboardView.draftText = resume.boardDraft
+        overlayDock.composer.draft = resume.overlayDraft
         initialConversationAvailable = false
         for state in resume.background ?? [] {
             let view = conversation(for: URL(fileURLWithPath: state.project), session: state.session, boardID: state.boardID)
             view.restoreUpdate(state)
-            boardDrafts[view.workspaceKey] = state.boardDraft
+            boardDrafts[view.workspaceKey] = state.overlayDraft
         }
         if let origin = resume.noticeProject, resume.noticeSession != resume.session || origin != resume.project {
             conversation(for: URL(fileURLWithPath: origin), session: resume.noticeSession).attachUpdateNotice(resume.announcement, session: resume.noticeSession)
@@ -415,8 +416,8 @@ final class RootView: NSView {
     func requestPluginEnabled(_ id: String, _ enabled: Bool) {
         guard enabled || (conversations.values.allSatisfy({ !$0.hasPendingWork }) && !bottomHost.hasPendingWork && !pluginsHavePendingWork) else {
             let alert = NSAlert()
-            alert.messageText = "请先停止各项目及停靠区的任务和队列，再关闭插件"
-            alert.informativeText = "可按 Ctrl+C 中断当前任务。"
+            alert.messageText = "还有任务待处理"
+            alert.informativeText = "结束项目和底栏的任务、清空队列后再关闭插件"
             if let window { alert.beginSheetModal(for: window) }
             return
         }
@@ -554,7 +555,7 @@ final class RootView: NSView {
         var failures: [String] = []
         for item in running {
             group.enter()
-            let boardDraft = item.view === item.host.activeConversation ? item.host.whiteboardView.draftText : item.host.boardDrafts[item.view.workspaceKey] ?? ""
+            let boardDraft = item.host.overlayDraft(for: item.view)
             item.view.closeIdleAgentForProjectMutation(boardDraft: boardDraft, timeout: timeout) { result in
                 if case .failure(let error) = result { failures.append(error.localizedDescription) }
                 group.leave()
@@ -573,8 +574,8 @@ final class RootView: NSView {
         if command == "delete" {
             let alert = NSAlert()
             alert.messageText = "从项目列表移除？"
-            alert.informativeText = "只隐藏入口，保留文件夹、历史会话、画板及插件数据。再次显式打开此文件夹即可恢复。"
-            alert.addButton(withTitle: "移除入口"); alert.addButton(withTitle: "取消")
+            alert.informativeText = "文件和记录都会保留，重新打开文件夹即可恢复"
+            alert.addButton(withTitle: "移除"); alert.addButton(withTitle: "取消")
             if alert.runModal() == .alertFirstButtonReturn { ProjectStore.hide(source); chatView.reload(busySessions: busySessionPaths) }
             return
         }
@@ -587,13 +588,13 @@ final class RootView: NSView {
                 related.contains(where: { $0.view.hasRunningAgentForProjectMutation }) &&
                 related.allSatisfy { $0.view.canCloseIdleAgentForProjectMutation }
             guard canOfferClose else {
-                presentProjectMutationError(reason + "\n请完成任务/处理暂停队列，关闭相关底栏标签；空闲 RPC 可在此重试后选择关闭。无法回收时请正常退出并重开 F。")
+                presentProjectMutationError(reason + "\n请先处理队列并关闭相关底栏标签")
                 return
             }
             let close = NSAlert()
             close.messageText = "项目会话尚未关闭"
-            close.informativeText = reason + "\n可先保存会话、模型与草稿，只关闭输入并等待空闲会话自然退出；超时保留状态，不会强杀进程。"
-            close.addButton(withTitle: "关闭此项目空闲会话"); close.addButton(withTitle: "取消")
+            close.informativeText = "关闭空闲会话后继续重命名。会话和草稿会保留"
+            close.addButton(withTitle: "关闭空闲会话"); close.addButton(withTitle: "取消")
             if close.runModal() == .alertFirstButtonReturn {
                 closeIdleProjectConversations(source) { [weak self] result in
                     switch result {
@@ -606,11 +607,11 @@ final class RootView: NSView {
         }
         let alert = NSAlert()
         alert.messageText = "重命名项目文件夹"
-        alert.informativeText = "同步实际文件夹与会话、画板数据；目标已存在或存在活动任务时不会迁移。"
+        alert.informativeText = "磁盘上的文件夹也会改名"
         let field = NSTextField(string: source.lastPathComponent)
         field.frame = NSRect(x: 0, y: 0, width: 340, height: 24)
         alert.accessoryView = field
-        alert.addButton(withTitle: "Rename"); alert.addButton(withTitle: "取消")
+        alert.addButton(withTitle: "重命名"); alert.addButton(withTitle: "取消")
         alert.window.initialFirstResponder = field
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         renameProject(source, name: field.stringValue) { [weak self] result in
@@ -668,6 +669,10 @@ final class RootView: NSView {
 
     private func applyProjectRelocation(from source: URL, to target: URL) {
         for view in conversations.values { view.relocateProject(from: source, to: target) }
+        overlayDock.composer.relocateFiles(from: source, to: target)
+        boardDrafts = boardDrafts.mapValues { draft in
+            ComposerDraft(text: draft.text, attachments: draft.attachments.relocatingFiles(from: source, to: target))
+        }
         conversations = Dictionary(uniqueKeysWithValues: conversations.values.map { ($0.workspaceKey, $0) })
         lastProjectConversations = Dictionary(uniqueKeysWithValues: lastProjectConversations.map {
             (ProjectMutation.remap($0.key, from: source, to: target), $0.value)
@@ -691,7 +696,9 @@ final class RootView: NSView {
         let id = boardID ?? session.map { ConversationBoards.id(for: $0) } ?? UUID().uuidString.lowercased()
         if let session { ConversationBoards.migrateLegacy(project: project, session: session, id: id) }
         // Reuse only the untouched initial view; never reuse a running conversation because cwd matches.
-        if initialConversationAvailable, activeConversation.isUnused, activeConversation.projectPath == project.standardizedFileURL.path {
+        if initialConversationAvailable, activeConversation.isUnused,
+           overlayDock.composer.attachments.isEmpty, overlayDock.composer.draftText.isEmpty,
+           activeConversation.projectPath == project.standardizedFileURL.path {
             initialConversationAvailable = false
             let view = activeConversation
             conversations.removeValue(forKey: view.workspaceKey)
@@ -743,6 +750,7 @@ final class RootView: NSView {
             self.animateLayout()
         }
         view.onRequestProjectView = { [weak self] url in self?.openProject(url) }
+        view.onFolderDrop = { [weak self] url in self?.openDroppedFolder(url) }
     }
 
     private var busySessionPaths: Set<String> {
@@ -757,13 +765,18 @@ final class RootView: NSView {
         chatView.reload(busySessions: busySessionPaths)
     }
 
+    private func overlayDraft(for view: ConversationView) -> ComposerDraft {
+        if view === activeConversation { return overlayDock.composer.draft }
+        return boardDrafts[view.workspaceKey] ?? ComposerDraft()
+    }
+
     /// 切换活动会话：只改变显示，不触碰其他项目正在运行的 Agent。
     private func activateConversation(_ view: ConversationView) {
         if view !== activeConversation {
-            boardDrafts[activeConversation.workspaceKey] = whiteboardView.draftText
+            boardDrafts[activeConversation.workspaceKey] = overlayDock.composer.draft
             activeConversation.detachBoardOptions()
             whiteboardView.connectOptions(to: view)
-            whiteboardView.draftText = boardDrafts[view.workspaceKey] ?? ""
+            overlayDock.composer.draft = boardDrafts.removeValue(forKey: view.workspaceKey) ?? ComposerDraft()
             whiteboardView.clearStatus()
         }
         activeConversation = view
@@ -1271,4 +1284,3 @@ final class RootView: NSView {
         }
     }
 }
-
