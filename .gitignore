@@ -35,3 +35,6 @@ F_data/workspace-*
 
 /pi
 /.f
+
+/ui/portable/node_modules/
+/ui/portable/out/

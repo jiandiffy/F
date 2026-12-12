@@ -50,7 +50,7 @@ export function refusal(policy, name, input, cwd) {
     if (name === 'web_search' && !policy.mock) return;
     return '本轮只读，请基于已有资料交付方案';
   }
-  if (policy.noPush && ['bash','subagent','send_message','workflow','goal_flow','task_scheduler'].includes(name)) {
+  if (policy.noPush && ['bash','powershell','subagent','send_message','workflow','goal_flow','task_scheduler'].includes(name)) {
     return '当前只允许本地操作，不能推送或运行通用命令';
   }
   if (policy.only.length) {
@@ -69,7 +69,7 @@ function effect(name, input) {
   if (name === 'image_gen' || (name === 'codex_apps' && input.action === 'call')) return name;
   if (name === 'gmail' && /send|draft|delete|modify|trash/.test(input.action)) return name;
   if (['workflow','goal_flow'].includes(name) && input.action === 'begin' && (name === 'workflow' || input.complexity === 'complex')) return 'publish';
-  if (name === 'bash' && /\bgit\s+(?:-\S+\s+)*push\b/.test(input.command)) return 'push';
+  if (['bash','powershell'].includes(name) && /\bgit\s+(?:-\S+\s+)*push\b/.test(input.command)) return 'push';
 }
 
 /** Record only outstanding effects and bounded receipts, never arguments, tokens or full logs. */

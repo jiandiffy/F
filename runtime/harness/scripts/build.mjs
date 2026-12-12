@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const upstream = path.resolve(root, '../../vendor/cordis');
-execFileSync('/usr/bin/python3', [path.join(root, 'scripts/verify-upstream.py')], { stdio: 'inherit' });
+execFileSync(process.platform === 'win32' ? 'python' : '/usr/bin/python3', [path.join(root, 'scripts/verify-upstream.py')], { stdio: 'inherit' });
 const aliases = {
   '@deepseek-ai/cordis': 'vendor/cordis/src/index.ts',
   '@deepseek-ai/cosmokit': 'vendor/cosmokit/src/index.ts',

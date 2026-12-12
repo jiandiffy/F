@@ -1,6 +1,6 @@
 import { Service } from '../../../runtime/harness/dist/upstream.mjs';
 
-const builtins = new Set(['read','write','edit','bash','ls','find','grep','skill','bus','goal_flow','resource_scope','maintenance_scope']);
+const builtins = new Set(['read','write','edit','bash',...(process.platform === 'win32' ? ['powershell'] : []),'ls','find','grep','skill','bus','goal_flow','resource_scope','maintenance_scope']);
 const matches = (pattern, name) => new RegExp('^' + pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$').test(name);
 function argument(names) { let value; for (let i = 0; i < process.argv.length; i++) for (const name of names) { if (process.argv[i] === name) value = process.argv[i + 1] ?? ''; else if (process.argv[i].startsWith(name + '=')) value = process.argv[i].slice(name.length + 1); } return value; }
 function capability(tool) {

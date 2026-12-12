@@ -18,6 +18,7 @@ NATIVE = ('queue', 'plugin', 'history-navigation', 'file-browser', 'whiteboard',
           'project-stress', 'project-mutation', 'paper-media', 'browser', 'gmail', 'daily-paper',
           'provider-login', 'versions', 'update')
 TOPICS = {
+    'portable': ('portable',),
     'agent-scope': ('agent-tools', 'unit/aios-bus.test.mjs', 'unit/aios-control.test.mjs',
                     'unit/aios-child-relay-sdk.test.mjs', 'unit/aios-hmr-sdk.test.mjs',
                     'unit/aios-maintenance-integration.test.mjs'),
@@ -72,6 +73,8 @@ def git_changes():
 
 
 def topic(path):
+    if path.startswith(('packages/ssh/lan/', 'runtime/desktop/', 'runtime/agent/portable/', 'ui/portable/')) or path == '.github/workflows/portable.yml':
+        return 'portable'
     if path.endswith('.md'):
         return 'docs'
     if path in ('runtime/concurrency/leases.mjs', 'packages/agent-bus/agent/leases.mjs'):
@@ -176,6 +179,10 @@ def plan(targets):
 
 
 def command(suite):
+    if suite == 'portable':
+        return [str(NODE), '--test', str(ROOT / 'packages/ssh/lan/lan.test.mjs'),
+                str(ROOT / 'runtime/agent/portable/portable.test.mjs'),
+                str(ROOT / 'ui/portable/tests/workspace.test.mjs')]
     if suite.startswith('unit/'):
         case = suite[5:]
         if Path(case).name != case or not case.endswith('.test.mjs'):

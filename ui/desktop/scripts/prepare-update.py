@@ -26,11 +26,12 @@ coordination = load_module('f_maintenance_lock', source/'runtime/harness/src/ski
 
 
 def source_files():
-    roots = ['runtime/harness/src', 'vendor/cordis', 'runtime/harness/scripts', 'runtime/harness/tests', 'skills', 'packages', 'workflows', 'mcp', 'profiles', 'auth',
+    roots = ['runtime/desktop', 'runtime/agent/portable', 'ui/portable/host', 'ui/portable/renderer', 'ui/portable/build', 'ui/portable/tests',
+             'runtime/harness/src', 'vendor/cordis', 'runtime/harness/scripts', 'runtime/harness/tests', 'skills', 'packages', 'workflows', 'mcp', 'profiles', 'auth',
              'ui/desktop/Core', 'ui/desktop/Plugins', 'ui/desktop/scripts', 'ui/desktop/tests',
              'runtime/agent/bin', 'runtime/agent/extensions', 'runtime/agent/adapters', 'runtime/agent/scripts', 'runtime/agent/providers/cbi/src',
              'runtime/agent/providers/cbc/src', 'packages/excalidraw/web/src', 'packages/excalidraw/web/public']
-    files = [source/name for name in ['AGENTS.md', 'skills/f-maintenance/references/maintenance.md', 'ui/desktop/main.swift', 'ui/desktop/build.sh',
+    files = [source/name for name in ['AGENTS.md', 'ui/portable/package.json', 'ui/portable/package-lock.json', 'skills/f-maintenance/references/maintenance.md', 'ui/desktop/main.swift', 'ui/desktop/build.sh',
              'ui/desktop/Info.plist', 'ui/desktop/PLUGIN_SPEC.md', 'ui/desktop/ARCHITECTURE.md', 'runtime/harness/README.md', 'runtime/agent/package.json', 'packages/excalidraw/web/package.json',
              'packages/excalidraw/web/package-lock.json', 'runtime/harness/package.json', 'runtime/harness/package-lock.json', 'runtime/agent/package-lock.json']]
     files += [p for name in roots for p in (source/name).rglob('*') if p.is_file() and

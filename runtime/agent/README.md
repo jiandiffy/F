@@ -20,3 +20,9 @@ runtime/node/bin/node --test runtime/agent/scripts/test-codebuddy-tool-replay.mj
 ```
 
 `runtime/agent/bin/codebuddy-cbc` 和 `codebuddy-cbi` 保留登录入口。网络策略仍由 `scripts/network.cjs` 统一处理，国内直连，海外读取当前系统代理，本机回环地址绕过代理。F 的插件、技能和工作流实现见 `runtime/harness/README.md`。
+
+## Windows、Ubuntu 和局域网
+
+桌面宿主和 CLI 通过 `runtime/desktop` 启动独立 Node 进程。`portable/session.mjs` 在 Pi 中加载同一个 `extensions/fy-harness.ts`，仅对便携版停用 CodeBuddy 和依赖 macOS 的服务。工作区通过 Pi 的 JSONL 文件恢复。每条对话的画板仍由项目路径和 boardID 定位。
+
+`f login-chatgpt` 打开浏览器授权流程，`f ask "任务"` 在当前目录运行单轮任务。`f lan` 见[设备互联说明](../../packages/ssh/lan/README.md)。每台设备在本机验证 OpenAI 签名、用户与工作区，首次使用和公钥缓存过期时需要联网。登录令牌只用于本机的模型和账号服务。

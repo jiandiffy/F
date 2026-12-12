@@ -143,7 +143,7 @@ export async function mountAIOS(ctx, { root, dataRoot, enabled = true } = {}) {
     scope.host.on(scope, 'tool_call', async (event, context) => {
       try {
         await control.admit(event,context);
-        if (!['write','edit','bash'].includes(event.toolName)) return;
+        if (!['write','edit','bash','powershell'].includes(event.toolName)) return;
         const store = stateFor(context), goal = await store.current();
         const access=await workflowAccess();
         const planning = (access && !access.canWrite) || ['proposal','tester'].includes(process.env.F_WORKFLOW_ROLE) || (goal?.complexity === 'complex' && goal.phase !== 'complete');
@@ -153,14 +153,14 @@ export async function mountAIOS(ctx, { root, dataRoot, enabled = true } = {}) {
           if (required || planning) throw new Error('Remote multi-agent mutations and shell execution require a remote lease provider; use read tools or a single execution owner');
           return;
         }
-        if (event.toolName === 'bash') {
+        if (event.toolName === 'bash' || event.toolName === 'powershell') {
           const guard = maintenanceShellGuard(event);
           if (guard && guard.mode !== 'sandbox') return;
           const state = await leases.status(), leased = state.leases.some(l => l.paths.length);
           if (!goal && !required && !planning && !leased) return;
           const scoped=required || planning || leased;
           const allowed = planning ? [] : state.leases.filter(l => l.owner === owner).flatMap(l => l.paths);
-          if (!hasSandbox()) throw new Error('Scoped shell execution requires sandbox-exec; use read tools or leased write/edit');
+          if (event.toolName === 'powershell' || !hasSandbox()) throw new Error('Scoped shell execution requires sandbox-exec; use read tools or leased write/edit');
           const exceptions = allowed.map(p => `(require-not (subpath ${JSON.stringify(p)}))`).join('');
           const project = await realpath(context.cwd), metadata = await realpath(resourceDirectory(context));
           const shared=process.env.F_SHARED_PROJECT && path.resolve(process.env.F_SHARED_PROJECT)!==project ? await realpath(process.env.F_SHARED_PROJECT) : null;

@@ -20,6 +20,8 @@ async function canonicalTarget(target, future) {
 async function linkExisting(target, destination, future = false) {
   if (!target) return;
   target = await canonicalTarget(target, future);
+  // Windows records these absolute paths in state.db without requiring symlink privileges.
+  if (process.platform === 'win32') return target;
   try {
     const info = await lstat(destination);
     if (!info.isSymbolicLink()) throw Error('Workspace entry conflicts with existing data: ' + destination);

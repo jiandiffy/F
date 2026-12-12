@@ -1,0 +1,119 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; base-uri 'none'; object-src 'none'; connect-src 'none'; form-action 'none'; frame-src 'none'">
+  <title>F</title>
+  <link rel="stylesheet" href="workspace.css">
+  <script src="workspace.js" defer></script>
+  <script src="devices.js" defer></script>
+</head>
+<body>
+  <aside id="sidebar" aria-label="项目与对话">
+    <div class="bar">
+      <img class="mark" src="mark.png" width="30" height="30" alt="F">
+      <button id="open" class="push" data-switch>打开文件夹</button>
+      <button id="dismiss" title="收起侧栏" aria-label="收起侧栏">×</button>
+    </div>
+    <button id="create" data-switch>＋　新建对话</button>
+    <h2 class="caption">项目</h2>
+    <nav id="history" aria-label="历史对话"></nav>
+    <button id="account" data-switch>登录 ChatGPT</button>
+  </aside>
+  <main>
+    <header class="bar">
+      <button id="toggle" aria-controls="sidebar" title="切换项目侧栏" aria-label="切换项目侧栏">☰</button>
+      <bdi id="folder" class="truncate"></bdi>
+      <button id="board" class="push" data-switch>画板</button>
+      <button id="terminal" data-switch>终端</button>
+      <button id="devices" aria-haspopup="dialog">局域网</button>
+    </header>
+    <div id="scroll">
+      <section id="welcome" hidden>
+        <img class="mark" src="mark.png" width="56" height="56" alt="F">
+        <h1 id="greeting"></h1>
+        <bdi id="path"></bdi>
+        <button id="start" class="primary" data-switch>登录 ChatGPT</button>
+      </section>
+      <div id="messages" role="log" aria-label="对话"></div>
+    </div>
+    <footer>
+      <div class="feedback">
+        <span id="progress" role="status"></span>
+        <span id="failure" role="alert"></span>
+        <button id="retry" hidden>重新加载</button>
+      </div>
+      <form id="composer">
+        <textarea id="prompt" aria-label="消息" placeholder="给 F 发送消息" rows="2" required></textarea>
+        <div class="actions">
+          <span>ChatGPT</span>
+          <span class="push hint">Shift + Enter 换行</span>
+          <button id="send" class="primary" disabled>发送</button>
+          <button id="cancel" class="primary" type="button" hidden>停止</button>
+        </div>
+      </form>
+    </footer>
+  </main>
+
+  <dialog id="network" aria-labelledby="lan-title" closedby="any">
+    <div class="bar">
+      <h1 id="lan-title">局域网</h1>
+      <button class="push" id="close" title="关闭" aria-label="关闭">×</button>
+    </div>
+    <div class="panels" role="group" aria-label="局域网功能">
+      <button aria-controls="remote" aria-pressed="true">连接设备</button>
+      <button aria-controls="mail" aria-pressed="false">收件箱</button>
+      <button aria-controls="access" aria-pressed="false">本机授权</button>
+    </div>
+    <section id="remote">
+      <p>两台电脑需在同一子网内，用相同 ChatGPT 账号登录 F。请在对端开启本机授权，再用系统 SSH 核对主机指纹并配置密钥登录。</p>
+      <form id="request">
+        <fieldset id="fields">
+          <label>SSH 地址
+            <input id="host" placeholder="user@192.168.1.8 或 SSH 别名" required spellcheck="false" autocomplete="off">
+          </label>
+          <label>操作
+            <select id="action">
+              <option value="ping">测试连接</option>
+              <option value="send">发送消息</option>
+              <option value="ask">请对端的 F 执行任务</option>
+              <option value="exec">运行对端程序</option>
+            </select>
+          </label>
+          <label id="cwd-field" hidden>对端工作目录（可选）<input id="cwd" placeholder="绝对路径" spellcheck="false"></label>
+          <label id="body-field" hidden><span id="body-label"></span><textarea id="body" rows="4"></textarea></label>
+          <label id="program-field" hidden>程序名或路径<input id="program" placeholder="python" spellcheck="false"></label>
+          <label id="args-field" hidden>参数，每行一个<textarea id="args" rows="3" placeholder="--version" spellcheck="false"></textarea></label>
+          <div class="actions">
+            <button type="button" id="ssh" title="使用系统 SSH 身份，不校验 ChatGPT 账号">系统 SSH 终端</button>
+            <button id="run" class="push primary">测试连接</button>
+          </div>
+        </fieldset>
+      </form>
+      <pre id="result" role="status"></pre>
+    </section>
+    <section id="mail" hidden>
+      <div class="bar"><h2>最近收到的消息</h2><button class="push" id="refresh">刷新</button></div>
+      <pre id="inbox" role="status"></pre>
+    </section>
+    <section id="access" hidden>
+      <div class="bar"><h2>允许其他设备访问</h2><span id="status" class="push" role="status"></span></div>
+      <p>开启后，同一子网内通过系统 SSH 登录本机、且 F 登录同一 ChatGPT 账号的设备，可以发来消息、调用本机 F，也可以用你的系统用户权限运行程序。</p>
+      <p>关闭后，F 拒绝新的远程请求。系统 SSH 的权限不变。</p>
+      <div class="actions">
+        <button id="disable">关闭授权</button>
+        <button id="enable" class="primary push">开启授权</button>
+      </div>
+    </section>
+  </dialog>
+  <dialog id="review" aria-labelledby="question" closedby="any">
+    <h2 id="question"></h2>
+    <pre id="summary"></pre>
+    <form method="dialog" class="actions">
+      <button value="no" autofocus>取消</button>
+      <button value="yes" class="primary push">确认</button>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -1,12 +1,14 @@
 import { createProvider } from '@earendil-works/pi-ai';
-import { deepseekProvider } from '@earendil-works/pi-ai/providers/deepseek';
-import { openaiCodexProvider } from '@earendil-works/pi-ai/providers/openai-codex';
+import { builtinProviders } from '@earendil-works/pi-ai/providers/all';
 import { catalogModels, bindCatalog } from '../scripts/gpt-catalog.mjs';
 import { providerProfiles } from '../../../auth/providers.mjs';
 
 export default async function(pi, env = process.env) {
   const profiles = await providerProfiles();
-  for (const [name, original] of [['deepseek', deepseekProvider()], ['openai', openaiCodexProvider()]] as const) {
+  const providers = builtinProviders();
+  for (const [name, upstream] of [['deepseek', 'deepseek'], ['openai', 'openai-codex']] as const) {
+    const original = providers.find(provider => provider.id === upstream);
+    if (!original) throw Error('Missing Pi provider ' + upstream);
     const id = profiles.find(profile => profile.name === name)!.provider;
     const models = original.getModels().map(model => ({ ...model, provider: id }));
     if (name === 'openai' && !models.some(model => model.id === 'gpt-6.2-sol')) {

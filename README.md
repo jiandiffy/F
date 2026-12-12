@@ -1,6 +1,12 @@
 # F
 
-F 是一款基于 pi 和 DeepSeek Harness 的 macOS 桌面应用。打开项目文件夹，就可以在对话中处理文件、编辑画板，或让 Agent 修改 F 本身。
+F 是一款基于 pi 和 DeepSeek Harness 的桌面应用。打开项目文件夹，就可以在对话中处理文件、编辑画板，或让 Agent 修改 F 本身。
+
+[下载 Windows 11、Ubuntu 24.04 和 macOS 命令行安装包](https://github.com/jiandiffy/F/releases/tag/v2026.12.13) · [macOS 桌面版](https://github.com/jiandiffy/F/releases/tag/v2026.11.07)
+
+Windows 和 Ubuntu 桌面版提供 ChatGPT 对话、项目、历史、画板、终端和 SSH。见[各系统安装与功能范围](ui/portable/README.md)。用同一个 ChatGPT 账号和工作区登录 F，在接收端启用系统 SSH，再点击「局域网」中的「本机授权」。双方可发消息、调用对端的 F，或运行对端程序。详见[局域网设置](packages/ssh/lan/README.md)。
+
+## macOS 桌面版
 
 点击输入框的回形针，或直接拖入、粘贴图片和文件。发送前可以在文字上方预览并逐个移除，每条消息最多附 6 项。图片随消息发送，普通文件以本机路径提供给 Agent，发送前请保留原文件。SSH 项目仅接收图片附件。
 

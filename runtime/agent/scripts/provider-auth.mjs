@@ -34,7 +34,13 @@ export function codebuddyStatus(source, { home = os.homedir() } = {}) {
   try { return codebuddyCredentialUsable(JSON.parse(fs.readFileSync(codebuddyAuthFile(source, home), 'utf8'))); }
   catch (error) { if (error.code === 'ENOENT' || error instanceof SyntaxError) return false; throw error; }
 }
-async function authRuntime(source, env = process.env) {
+/**
+ * Open F's existing credential store and register the requested Pi provider.
+ * @param {string} source Provider ID for DeepSeek or ChatGPT.
+ * @param {NodeJS.ProcessEnv} env F application paths.
+ * @returns {Promise<object>} Pi models, credentials and resolved paths.
+ */
+export async function authRuntime(source, env = process.env) {
   const [{ createModels, createProvider }, { AuthStorage }, { deepseekProvider }, { openaiCodexProvider }] = await Promise.all([
     import('@earendil-works/pi-ai'),
     import('../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js'),
