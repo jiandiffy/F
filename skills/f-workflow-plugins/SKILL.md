@@ -28,4 +28,4 @@ GitHub 只传原始快照及审核通过的候选快照，按阶段父版本建�
 
 工具插件沿用 ctx.plugin、inject、ctx.tools.register、ctx.systemPrompt.register 和 ctx.effect。HMR 仍是显式审阅的自包含模块，父会话已批准的精确模块可继承到子作用域，重启不会自动执行磁盘插件。
 
-验证实际 Git 分支、用户审批、失败打回、深度与身份、私有发布和凭据拒传；补取消、断网和恢复检查。运行 workflow、subagent、aios、versions 套件，并用真实固定模型验证主线 skill 热更新、共享 dataset 与工具继承。原生 F 更新继续走完整隔离构建和延迟重启。
+按改动选择对应的 workflow、subagent、aios 或 versions 用例。只有用户明确要求才进行完整回归、压力测试或真实模型验收。原生 F 更新继续使用隔离构建和延迟重启。

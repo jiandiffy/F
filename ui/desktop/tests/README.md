@@ -1,21 +1,37 @@
-# 白板崩溃回归检查
+# F 桌面测试
 
-在项目根目录运行：
+## 日常迭代
+
+在项目根目录选一个主题或传入本轮修改的相对路径。多个主题会自动去重，任何一组失败就停止。
 
 ```sh
-bash ui/desktop/build.sh --app=/tmp/F-regression.app
-python3 ui/desktop/tests/run-whiteboard-tests.py
-python3 ui/desktop/tests/run-queue-tests.py
-python3 ui/desktop/tests/run-plugin-tests.py
-python3 ui/desktop/tests/run-history-navigation-tests.py
-python3 ui/desktop/tests/run-viewport-tests.py
-python3 ui/desktop/tests/run-versions-tests.py
-python3 ui/desktop/tests/run-project-mutation-tests.py
-python3 ui/desktop/tests/run-update-tests.py
-python3 ui/desktop/tests/run-project-stress-tests.py
+python3 ui/desktop/tests/check.py input
+python3 ui/desktop/tests/check.py chat
+python3 ui/desktop/tests/check.py blender
+python3 ui/desktop/tests/check.py codex
+python3 ui/desktop/tests/check.py ui/desktop/Core/UI/Composer.swift
+python3 ui/desktop/tests/check.py --list
 ```
 
-F 内置 Agent 交付必须使用 `scripts/prepare-update.py`，该入口串行执行上述全部回归后才发布清单。
+| 主题 | 运行内容 |
+| --- | --- |
+| `input` | 附件、队列、暂停与恢复 |
+| `chat` | 输入与 WebKit 消息展示 |
+| `board` | 临时构建画板前端并验证视角和会话切换 |
+| `history`、`files`、`project-stress` | 对话历史、文件浏览、多会话压力测试 |
+| `codex` | 离线检查登录、模型缓存、搜索、生图回包与应用授权，不消耗生图额度 |
+| `blender` | 路径校验、预览、真实渲染与清理 |
+| `swift`、`checks` | Swift 类型检查、测试入口检查 |
+
+`--list` 只预览计划。省略主题时对比最近成功安装的源码摘要，无法匹配时读取相对 Git HEAD 的改动和未跟踪文件。工作区有其他改动时优先指定主题。`--help` 列出所有主题。未匹配的文件会单独报告。快速检查不会发起真实模型验收、操作桌面、安装或重启 F。
+
+Blender 测试按顺序查找 `F_BLENDER_EXECUTABLE`、F 菜单保存的应用、系统与用户的 Applications 目录。找不到可用安装时会明确标出跳过的真实渲染测试。
+
+完整源码的原生测试通过 `native_fixture.py` 构建临时程序，默认关闭编译优化。排查仅在优化后出现的问题时，可用 `F_TEST_OPTIMIZE=1 python3 ui/desktop/tests/check.py input`。正式应用始终采用优化编译。
+
+## 正式更新
+
+使用 `python3 ui/desktop/scripts/prepare-update.py --announcement '更新内容'` 执行隔离构建、改动相关检查、启动与签名验证。发布默认跳过压力测试、全量回归及真实模型验收。仅在用户明确要求完整验收时，由外部维护者在命令末尾加 `--full`。快速检查不生成更新清单。签名制品通过全部检查后，F 等待任务空闲再安装。
 
 新增聚焦回归使用真实 WebKit 验证历史首次打开、活动父链、旧线性记录、目录符号链接与 Finder 别名、项目行加号。
 视角套件将前端构建到临时目录，验证同项目两条对话的中心与缩放捕获、80次快速切换、窗口尺寸变化及新 WebKit 实例从磁盘恢复。
@@ -33,6 +49,9 @@ Agent 大版本策略由 `runtime/harness/tests/versions*.test.mjs` 验证。Git
 - 真实 WebKit 加载打包后的白板，完成 ready 握手并加载场景。
 - 明暗主题切换、带中文和换行的忙碌提示、清除提示。
 - 原生输入框转发指令，忙碌时按序排队；画板与项目对话共用模型、思考程度及较短的输入框尺寸。
+- 选择、拖入和粘贴附件时，图片和文件可混排、逐项移除，也可单独发送。检查窄窗口滚动、数量和体积限制、纯文本粘贴、SSH 限制及文件丢失时的草稿保留。
+- 验证画板附件进入队列后随 RPC 发出，文件失效时暂停，同目录多会话切换和重启后附件仍归属原草稿。覆盖旧队列解码、首条大图标题和历史文件名的安全显示。
+- 进度行：思考、工具步骤与秒数显示在对话里，工具结束回到思考，整轮结束时移除；工具名映射为可读文字。
 - 900 / 520 / 220 点宽度下的工具栏边界，后序工具收纳及素材库展开。
 - 顶部整体居中，缩放和历史控件位于绘图工具右侧；窄窗口只收纳绘图工具，右侧控件保持固定尺寸。
 - 放大与重置缩放作用到真实画布。
@@ -129,7 +148,7 @@ Cordis 更新后的完整交付还会运行 `runtime/harness/tests/*.test.mjs`�
 `runtime/harness/tests/test-cbi.mjs`。后者使用真实 cbi/deepseek-v4.1-flash 和临时项目，验证
 文件工具、技能、画板、子代理回传/冷恢复/fork/中断、并发工作流和后台取消，并阅读原生回归证据。
 原生插件套件新增服务撤回/替换、幂等逆序释放，以及通过真实 SSH 的官方 DSH 技能发现和正文更新。
-`prepare-update.py` 将所有日志、来源摘要和 CBI 结果保存到该次更新的 validation 目录；任何失败都不发布清单。
+`prepare-update.py` 将实际执行的检查日志和来源摘要保存到该次更新的 validation 目录；任何失败都不发布清单。
 # 浏览器回归
 
 `python3 ui/desktop/tests/run-browser-tests.py` 使用隔离网页、Cookie和本机IPC夹具验证浏览器插件；不读取真实 Chrome 密码或 Cookie。`runtime/harness/tests/browser.test.mjs` 验证传输与 Chrome 桥接安装配置。完整发布自动运行这两套检查。

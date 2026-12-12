@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compile an isolated AppKit regression executable; never build/install F.app."""
 from pathlib import Path
+from native_fixture import compile_fixture
 import hashlib
 import json
 import os
@@ -96,8 +97,6 @@ def probe_real_pi_eof():
         raise RuntimeError('Real Pi EOF did not confirm safe natural exit; diagnostics/process preserved at ' + str(work))
 
 
-source = (root / 'main.swift').read_text().split('\nlet app = NSApplication.shared\n')[0]
-source += '\n' + '\n'.join(p.read_text() for folder in ['Core', 'Plugins'] for p in sorted((root / folder).rglob('*.swift') if folder == 'Core' else (root / folder).glob('*/*.swift')))
 with tempfile.TemporaryDirectory(prefix='f-project-mutation-') as temporary:
     work = Path(temporary).resolve()
     agent = work / 'agent'
@@ -153,10 +152,8 @@ log({'event': 'natural-exit'})
         'CFBundleExecutable': 'ProjectMutationTests', 'CFBundlePackageType': 'APPL',
         'PiAgentDir': str(agent), 'PiCLIPath': str(fake),
     }))
-    swift = work / 'main.swift'
-    swift.write_text(source + '\n' + (root / 'tests/project-mutation-regression.swift').read_text())
     binary = bundle / 'MacOS/ProjectMutationTests'
-    subprocess.run(['swiftc', '-O', str(swift), '-o', str(binary)], check=True)
+    compile_fixture(work, binary, 'project-mutation')
     try:
         subprocess.run([str(binary)], check=True, timeout=120,
                        env=dict(os.environ, F_PROJECT_MUTATION_ROOT=str(work), HOME=str(home), CFFIXED_USER_HOME=str(home)))

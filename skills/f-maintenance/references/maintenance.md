@@ -62,7 +62,11 @@ SSH config、插件开关和用户自定义的画板保存位置。画板目录�
 
 ## 3. 验证并提交更新
 
-完成源码修改后执行：
+迭代时只检查本次改动。运行 `python3 ui/desktop/tests/check.py input` 检查输入框，用 `chat` 增加消息渲染检查，或传入一个或多个源码相对路径。已有其他改动时明确指定本轮路径，避免检查无关模块。完整主题见 [桌面测试](../../../ui/desktop/tests/README.md)。
+
+正式交付只验证本轮改动及直接依赖。优先对比上次成功安装的源码清单，无匹配记录时按 Git 改动选择。检查失败只定位对应功能。除非用户明确要求，不执行完整回归、压力测试或真实模型验收。
+
+正式更新使用以下命令。
 
 ```sh
 python3 ui/desktop/scripts/prepare-update.py --announcement '这里写100字以内的中文更新公告'
@@ -72,8 +76,8 @@ python3 ui/desktop/scripts/prepare-update.py --announcement '这里写100字以�
 脚本会自动：
 
 1. 在 F 的独立 updates 目录构建签名的新 F.app，不触碰运行中的应用。
-2. 校验固定上游源码，运行 Cordis/Skills/Subagent/Workflow、画板/存储/导出、prompt 队列、插件/真实 SSH/终端交互、安全更新与多项目回归。
-3. 使用签名制品内的 Harness 运行 cbi/deepseek-v4.1-flash 的真实文件/画板/技能/子代理/工作流验收，并核对原生回归记录。
+2. 根据改动清单选择检查，记录未匹配的路径。仅在明确要求完整验收时由外部维护命令加 `--full`。
+3. 保存各项实际结果和文件摘要。新清单只在应用成功安装后生效。
 4. 运行新程序 `--self-check`，校验资源、签名与应用身份。
 5. 计算制品校验值，最后才发布待更新清单。
 
@@ -110,5 +114,5 @@ F 内置 Agent 提交成功后，在主对话回复与 announcement 一致的 **
 维护任务使用 skills/f-maintenance/SKILL.md，应用插件修改使用 skills/f-plugins/SKILL.md。
 两者引用本指南和 ui/desktop/PLUGIN_SPEC.md，不复制另一套规则。
 Agent 唯一组合入口为 runtime/agent/extensions/fy-harness.ts；源码地图见 runtime/harness/README.md。
-每次更新将 Harness 与捆绑依赖冻结在签名资源内，并保存逐套件日志及真实模型测试记录。
+每次更新将 Harness 与捆绑依赖冻结在签名资源内，并保存实际运行的检查日志。
 子代理只能回传修改和测试结果，不能替父对话发布应用更新。

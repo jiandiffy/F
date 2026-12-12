@@ -299,7 +299,7 @@ func check(_ value: Bool,_ name:String) { guard value else { fatalError("FAIL: "
 }
 '''
 (OUT/'Tests.swift').write_text(SOURCE)
-command=['swiftc','-parse-as-library','-target','arm64-apple-macos11.0','-module-cache-path',str(OUT/'cache'),'-o',str(OUT/'tests'),str(ROOT/'Core/Agent/RuntimePaths.swift'),str(ROOT/'Core/Plugins.swift'),str(ROOT/'Core/Kernel.swift'),str(ROOT/'Core/UI/Chrome.swift'),*map(str,sorted((ROOT/'Plugins/Browser').glob('*.swift'))),str(OUT/'Tests.swift')]
+command=['swiftc','-parse-as-library','-target','arm64-apple-macos11.0','-o',str(OUT/'tests'),str(ROOT/'Core/Agent/RuntimePaths.swift'),str(ROOT/'Core/Plugins.swift'),str(ROOT/'Core/Kernel.swift'),str(ROOT/'Core/UI/Chrome.swift'),*map(str,sorted((ROOT/'Plugins/Browser').glob('*.swift'))),str(OUT/'Tests.swift')]
 print('OUTPUT:',OUT,flush=True)
 compiled=subprocess.run(command,capture_output=True,text=True,timeout=180);(OUT/'compile.log').write_text(compiled.stdout+compiled.stderr);print(compiled.stdout+compiled.stderr,flush=True)
 if compiled.returncode:raise SystemExit(compiled.returncode)

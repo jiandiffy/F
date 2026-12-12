@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise real PTYs and an isolated loopback OpenSSH server, never a configured remote host."""
 from pathlib import Path
+from native_fixture import compile_fixture
 import getpass
 import os
 import plistlib
@@ -75,13 +76,8 @@ for line in sys.stdin:
     (bundle / 'Info.plist').write_bytes(plistlib.dumps({
         'CFBundleIdentifier': 'local.f.plugin-tests.' + uuid.uuid4().hex, 'PiAgentDir': str(agent), 'PiCLIPath': str(fake), 'CFBundleExecutable': 'PluginTests', 'CFBundlePackageType': 'APPL',
     }))
-    source = (root / 'main.swift').read_text().split('\nlet app = NSApplication.shared\n')[0]
-    source += '\n' + '\n'.join(p.read_text() for folder in ['Core', 'Plugins'] for p in sorted((root / folder).rglob('*.swift') if folder == 'Core' else (root / folder).glob('*/*.swift')))
-    source += '\n' + (root / 'tests/plugin-regression.swift').read_text()
-    swift = work / 'main.swift'
-    swift.write_text(source)
     binary = bundle / 'MacOS/PluginTests'
-    subprocess.run(['swiftc', '-O', str(swift), '-o', str(binary)], check=True)
+    compile_fixture(work, binary, 'plugin')
     with (work / 'sshd.log').open('w') as log:
         server = subprocess.Popen(['/usr/sbin/sshd', '-D', '-e', '-f', str(work / 'sshd_config')], stdout=log, stderr=log)
         try:

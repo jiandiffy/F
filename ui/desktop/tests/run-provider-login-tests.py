@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Run the real native login terminal against an isolated credential fixture."""
 from pathlib import Path
+from native_fixture import compile_fixture
 import json
 import os
 import plistlib
@@ -9,8 +10,6 @@ import tempfile
 import uuid
 
 root = Path(__file__).resolve().parents[1]
-source = (root/'main.swift').read_text().split('\nlet app = NSApplication.shared\n')[0]
-source += '\n'+'\n'.join(p.read_text() for folder in ['Core', 'Plugins'] for p in sorted((root/folder).rglob('*.swift') if folder == 'Core' else (root/folder).glob('*/*.swift')))
 with tempfile.TemporaryDirectory(prefix='f-provider-login-') as temporary:
     work = Path(temporary).resolve()
     agent = work/'runtime/agent'
@@ -33,9 +32,7 @@ process.stdin.on('data',()=>{fs.writeFileSync(file,'fixture');const receipt=proc
     (bundle/'Resources').symlink_to(root/'Resources', target_is_directory=True)
     (bundle/'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'local.f.login.'+uuid.uuid4().hex,
         'CFBundleExecutable': 'LoginTests', 'CFBundlePackageType': 'APPL', 'PiCLIPath': str(agent/'bin/f')}))
-    swift = work/'main.swift'
-    swift.write_text(source+'\n'+(root/'tests/provider-login-regression.swift').read_text())
     binary = bundle/'MacOS/LoginTests'
-    subprocess.run(['swiftc', '-O', str(swift), '-o', str(binary)], check=True)
+    compile_fixture(work, binary, 'provider-login')
     subprocess.run([str(binary)], check=True, timeout=60, env=dict(os.environ,
         F_USER_DATA_DIRECTORY=str(work/'data'), PI_CODING_AGENT_DIR=str(work/'data/agent')))

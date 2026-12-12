@@ -1,14 +1,13 @@
 #!/usr/bin/env python3
 """Test the native file panel against a disposable project; no real user files."""
 from pathlib import Path
+from native_fixture import compile_fixture
 import os
 import plistlib
 import subprocess
 import tempfile
 
 root = Path(__file__).resolve().parents[1]
-source = (root / 'main.swift').read_text().split('\nlet app = NSApplication.shared\n')[0]
-source += '\n' + '\n'.join(p.read_text() for folder in ['Core', 'Plugins'] for p in sorted((root / folder).rglob('*.swift') if folder == 'Core' else (root / folder).glob('*/*.swift')))
 with tempfile.TemporaryDirectory(prefix='f-file-tests-') as temporary:
     work = Path(temporary).resolve()
     bundle = work / 'FileTests.app/Contents'
@@ -18,10 +17,7 @@ with tempfile.TemporaryDirectory(prefix='f-file-tests-') as temporary:
         'CFBundleIdentifier': 'local.f.file-tests', 'CFBundleExecutable': 'FileTests',
         'CFBundlePackageType': 'APPL',
     }))
-    swift = work / 'main.swift'
-    swift.write_text(source + '\n' + (root / 'tests/file-browser-regression.swift').read_text())
     binary = bundle / 'MacOS/FileTests'
-    flags = ['-Onone', '-g'] if os.environ.get('F_FILE_TEST_DEBUG') else ['-O']
-    subprocess.run(['swiftc', *flags, str(swift), '-o', str(binary)], check=True)
+    compile_fixture(work, binary, 'file-browser', debug=bool(os.environ.get('F_FILE_TEST_DEBUG')))
     subprocess.run([str(binary)], check=True, timeout=90,
                    env=dict(os.environ, F_FILE_TEST_ROOT=str(work)))

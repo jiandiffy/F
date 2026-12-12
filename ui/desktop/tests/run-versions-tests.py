@@ -56,13 +56,13 @@ def main():
     (work / 'Stubs.swift').write_text('import Foundation\n' +
         'enum BoardStore { static let appSupport = URL(fileURLWithPath: ' + json.dumps(str(work / 'data')) + ') }\n' +
         'enum RemoteProjects { static func load(_ url: URL) -> String? { nil } }\n')
-    command = ['swiftc', '-module-cache-path', str(work / 'module-cache'),
+    command = ['swiftc',
         str(source / 'ui/desktop/Core/Kernel.swift'), str(source / 'ui/desktop/Core/Plugins.swift'),
         str(source / 'ui/desktop/Core/Agent/RuntimePaths.swift'),
         str(work / 'Stubs.swift'), *map(str, sorted(versions.glob('*.swift'))),
         str(work / 'main.swift'), '-o', str(work / 'versions-tests')]
     with (work / 'compile.log').open('w') as log:
-        result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, env=env)
+        result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
     if result.returncode:
         print((work / 'compile.log').read_text()); return result.returncode
     with (work / 'results.log').open('w') as log:

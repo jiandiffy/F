@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Isolated real WebKit history, branch replay, shortcut and project-row checks."""
 from pathlib import Path
+from native_fixture import compile_fixture
 import json
 import os
 import plistlib
@@ -9,8 +10,6 @@ import tempfile
 import uuid
 
 root = Path(__file__).resolve().parents[1]
-source = (root/'main.swift').read_text().split('\nlet app = NSApplication.shared\n')[0]
-source += '\n' + '\n'.join(p.read_text() for folder in ['Core', 'Plugins'] for p in sorted((root/folder).rglob('*.swift') if folder == 'Core' else (root/folder).glob('*/*.swift')))
 with tempfile.TemporaryDirectory(prefix='f-history-navigation-') as temporary:
     work = Path(temporary).resolve()
     agent = work/'agent'
@@ -24,8 +23,6 @@ with tempfile.TemporaryDirectory(prefix='f-history-navigation-') as temporary:
     (bundle/'Resources').symlink_to(root/'Resources', target_is_directory=True)
     (bundle/'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier': 'local.f.history.'+uuid.uuid4().hex,
         'CFBundleExecutable': 'HistoryTests', 'CFBundlePackageType': 'APPL', 'PiAgentDir': str(agent), 'PiCLIPath': str(fake)}))
-    swift = work/'main.swift'
-    swift.write_text(source+'\n'+(root/'tests/history-navigation-regression.swift').read_text())
     binary = bundle/'MacOS/HistoryTests'
-    subprocess.run(['swiftc', '-O', str(swift), '-o', str(binary)], check=True)
+    compile_fixture(work, binary, 'history-navigation')
     subprocess.run([str(binary)], check=True, timeout=60, env=dict(os.environ, F_HISTORY_ROOT=str(work), F_QUEUE_TEST_LOG=str(work/'rpc.jsonl')))

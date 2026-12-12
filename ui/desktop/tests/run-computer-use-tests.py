@@ -44,11 +44,21 @@ final class Fixture: NSObject, NSApplicationDelegate {
         let data=try! JSONSerialization.data(withJSONObject:["field":point(field),"button":point(button)])
         try! data.write(to:root.appendingPathComponent("coordinates.json"),options:.atomic)
         timer = Timer.scheduledTimer(withTimeInterval:0.02,repeats:true) { [self] _ in
-            let state:[String:Any] = ["text":field.currentEditor()?.string ?? field.stringValue,"focused":field.currentEditor() != nil,"active":NSApp.isActive,"key":window.isKeyWindow]
+            let state:[String:Any] = ["text":field.currentEditor()?.string ?? field.stringValue,"focused":field.currentEditor() != nil,"active":NSApp.isActive,"front":NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier,"key":window.isKeyWindow]
             try! JSONSerialization.data(withJSONObject:state).write(to:root.appendingPathComponent("state.json"),options:.atomic)
         }
     }
     @objc func record() { try! field.stringValue.write(to:root.appendingPathComponent("result.txt"),atomically:true,encoding:.utf8) }
+}
+// Do not take focus away from someone using the keyboard or mouse.
+let deadline = ProcessInfo.processInfo.systemUptime + 120
+let events: [CGEventType] = [.keyDown, .leftMouseDown, .rightMouseDown, .mouseMoved, .scrollWheel]
+while events.contains(where: { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) < 5 }) {
+    if ProcessInfo.processInfo.systemUptime >= deadline {
+        fputs("Desktop is busy. No input sent.\n", stderr)
+        exit(2)
+    }
+    Thread.sleep(forTimeInterval: 0.25)
 }
 let app=NSApplication.shared, delegate=Fixture()
 app.delegate=delegate; app.setActivationPolicy(.regular); app.run()
@@ -56,30 +66,43 @@ app.delegate=delegate; app.setActivationPolicy(.regular); app.run()
     subprocess.run(['swiftc', str(root/'main.swift'), '-o', str(root/'fixture')], check=True)
     fixture = subprocess.Popen([str(root/'fixture')], env=dict(os.environ, F_COMPUTER_TEST_ROOT=str(root)))
     try:
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + 135
         while not (root/'coordinates.json').exists():
-            assert fixture.poll() is None
+            if fixture.poll() is not None:
+                raise RuntimeError('Desktop fixture unavailable. No input sent.')
             if time.monotonic() > deadline: raise TimeoutError('Fixture window did not open')
             time.sleep(.05)
         coordinates = json.loads((root/'coordinates.json').read_text())
-        def wait_state(expected):
+        def wait_state(text, focused=True):
+            # Only interact while this disposable window owns keyboard focus. Never log other input.
             deadline = time.monotonic() + 10
+            stable_since = None
             state = {}
             while time.monotonic() < deadline:
+                if fixture.poll() is not None:
+                    raise RuntimeError('Desktop fixture closed')
                 if (root/'state.json').exists():
                     state = json.loads((root/'state.json').read_text())
-                    if all(state.get(key) == value for key, value in expected.items()): return
+                    if state['active'] and state['front'] and state['key'] and (state['focused'] or not focused) and state['text'] == text:
+                        stable_since = stable_since or time.monotonic()
+                        if time.monotonic() - stable_since >= .12:
+                            return
+                    else:
+                        stable_since = None
                 time.sleep(.02)
-            raise AssertionError('Desktop fixture did not settle: ' + json.dumps(state, ensure_ascii=False))
-        wait_state({'text': '', 'active': True, 'key': True})
+            status = {name: state.get(name) for name in ('active', 'front', 'key', 'focused')}
+            status['matches'] = state.get('text') == text
+            raise AssertionError('Desktop fixture lost focus or received unexpected input: ' + json.dumps(status))
+        wait_state('', focused=False)
         request({'action': 'click', **coordinates['field']})
-        wait_state({'focused': True, 'active': True, 'key': True})
+        wait_state('')
         payload = 'F桌面测试' + '0123456789中文' * 4 + '🧪👩‍💻'
         request({'action': 'type', 'text': payload + 'x'})
-        wait_state({'text': payload + 'x'})
+        wait_state(payload + 'x')
         request({'action': 'key', 'keyCode': 51})
-        wait_state({'text': payload})
+        wait_state(payload)
         request({'action': 'move', **coordinates['button']})
+        wait_state(payload)
         request({'action': 'click', **coordinates['button']})
         deadline = time.monotonic() + 10
         while not (root/'result.txt').exists():
