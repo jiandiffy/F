@@ -148,8 +148,16 @@
     var tag = node.localName.toLowerCase();
     if (dropTags.has(tag) || node.namespaceURI !== 'http://www.w3.org/1999/xhtml') return document.createDocumentFragment();
     if (tag === 'img') return imagePreview(node, insideLink);
-    var url = tag === 'a' ? httpsURL(node.getAttribute('href')) : null;
-    var info = url && !insideLink ? videoInfo(url) : null;
+    var raw = tag === 'a' ? node.getAttribute('href') : null;
+    var url = raw ? httpsURL(raw) : null;
+    // Native code resolves symlinks and checks project membership on the actual click.
+    if (!url && raw && !insideLink && /^(?:\/(?!\/)|\.\/)[^?#\\\x00-\x1f]+\.[\w-]+(?:#(?:L\d+(?:-L?\d+)?|P\d+))?$/.test(raw)) {
+      try {
+        var pieces = raw.split('#');
+        url = new URL('f-project://open/' + encodeURIComponent(decodeURIComponent(pieces[0])) + (pieces[1] ? '#' + pieces[1] : ''));
+      } catch (error) { url = null; }
+    }
+    var info = url && url.protocol === 'https:' && !insideLink ? videoInfo(url) : null;
     if (info) return videoPreview(url, info, node.textContent);
     var result = markdownTags.has(tag) && (tag !== 'a' || (url && !insideLink)) ? el(tag) : document.createDocumentFragment();
     if (tag === 'input') {

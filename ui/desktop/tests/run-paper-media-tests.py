@@ -40,6 +40,8 @@ TESTS = r"""
   ok(count('input:disabled') === 2 && q('input').checked, 'GFM task checkboxes remain inert');
   ok(q('table') && q('th[align="right"]') && q('pre code.language-js').textContent.includes('<script>'), 'table alignment and fenced code preserved');
   ok(q('a').href === 'https://arxiv.org/abs/2601.00001' && q('a').rel.includes('noreferrer'), 'normal HTTPS Markdown links preserved');
+  show('[project](/project/file.swift#L8)');
+  ok(q('a') && q('a').protocol === 'f-project:' && decodeURIComponent(q('a').href).includes('file.swift#L8'), 'project link keeps its line number');
   var payloads = ['javascript:alert(1)', 'JaVaScRiPt:alert(1)', 'javascript&#58;alert(1)', 'jav&#x09;ascript:alert(1)', 'file:///etc/passwd', 'data:text/html,bad', 'blob:https://arxiv.org/bad', 'http://arxiv.org/x', '//arxiv.org/x', '/relative', 'https://127.0.0.1/x', 'https://2130706433/x', 'https://[::1]/x', 'https://localhost/x', 'https://host.local/x', 'https://arxiv.org:8443/x', 'https://user:pass@arxiv.org/x', 'https://arxiv.org\\@evil.test/x'];
   payloads.forEach(function (url) {
     show('[bad](<' + url + '>)\n\n![bad](<' + url + '>)');

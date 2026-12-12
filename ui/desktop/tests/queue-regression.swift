@@ -20,6 +20,9 @@ extension ConversationView {
     func failAbortLateForTest() { agent.request(["type": "fail_abort_late"]) }
     var sessionForTest: String? { currentSessionPath }
     var idleForTest: Bool { !busy && !starting && activeTurnID == nil && stopRequest == nil }
+    func supplementForTest(_ text: String) { composer.onSupplement?(text, []) }
+    var supplementCountForTest: Int { supplements.count }
+    var finalErrorForTest: String? { lastModelFailure }
     func inputForTest(_ text: String) { composer.enterForTest(text) }
     func clickForTest(_ index: Int) { composer.clickQueueForTest(index) }
     func rowForTest(_ index: Int) -> QueuedPromptRow { composer.editRowForTest(index) }
@@ -347,6 +350,34 @@ func wedge() {
     }
 }
 func failures() {
+    held("HOLD_STEER") {
+        let aborts = commands().filter { $0["type"] as? String == "abort" }.count
+        view.inputForTest("RETRY_OK")
+        view.supplementForTest("更多背景")
+        eventually("supplement acknowledged", { view.supplementCountForTest == 1 }) {
+            let steer = commands().last { $0["message"] as? String == "更多背景" }
+            expect(steer?["streamingBehavior"] as? String == "steer", "supplement reaches active turn")
+            expect(commands().filter { $0["type"] as? String == "abort" }.count == aborts, "steering leaves the turn active")
+            expect(view.queuedForTest.map(\.text) == ["RETRY_OK"], "ordinary queue is unchanged")
+            view.finishForTest()
+            finishScenario("retry succeeds after steering") {
+                expectSuffix(["HOLD_STEER","更多背景","RETRY_OK"])
+                expect(!view.pausedForTest && view.finalErrorForTest == nil, "transient error never becomes a terminal error")
+                retryWithQueue()
+            }
+        }
+    }
+}
+func retryWithQueue() {
+    view.inputForTest("RETRY_OK")
+    view.inputForTest("AFTER_RETRY")
+    finishScenario("successful retry drains the queue once") {
+        expectSuffix(["RETRY_OK","AFTER_RETRY"])
+        expect(prompts().filter { $0 == "AFTER_RETRY" }.count == 1, "single queue dispatch")
+        originalFailures()
+    }
+}
+func originalFailures() {
     failureCase(["ERROR_FAIL", "ERROR_OFFLINE", "ERROR_QUOTA", "ERROR_CONTEXT", "ERROR_EXPIRED_TOKEN", "ERROR_RATE_LIMIT", "ERROR_OUTPUT_LIMIT"], index: 0)
 }
 func failureCase(_ cases: [String], index: Int) {

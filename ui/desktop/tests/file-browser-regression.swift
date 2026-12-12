@@ -56,6 +56,12 @@ func dismissAlerts(_ window: NSWindow) {
     for sheet in window.sheets { window.endSheet(sheet); sheet.orderOut(nil) }
 }
 func runFileBrowserScenarios() {
+    let rows = [["项目", "数量", "公式"], ["A", "12", "=B2*2"], ["B", "24"]]
+    expect(FileGrid.cells(rows, range: "B2:C3") == "1\t数量\t公式\n2\t12\t=B2*2\n3\t24\t", "range includes headers and keeps formulas as text")
+    expect(FileGrid.column(27) == "AA" && FileGrid.column(64) == "BL", "multiletter columns")
+    for range in ["A0", "A1:", "C2:A1", "A1:E1", "A999", "1"] {
+        expect(FileGrid.cells(rows, range: range) == nil, "invalid range \(range)")
+    }
     let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["F_FILE_TEST_ROOT"]!).appendingPathComponent("project")
     let fm = FileManager.default
     let sub = root.appendingPathComponent("sub")

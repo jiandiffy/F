@@ -64,7 +64,23 @@ final class ConversationView: NSView, WKNavigationDelegate {
     private var inputHistory = PromptHistory(project: ProjectStore.initial())
     private var starting = false
     private var pendingStart: [() -> Void] = []
-    private var busy = false
+    private weak var sharedComposer: GlassComposer?
+    private var busy = false {
+        didSet {
+            composer.isWorking = busy
+            sharedComposer?.isWorking = busy
+        }
+    }
+    private var attemptFailure: String?
+    private var supplements: [QueuedPrompt] = []
+    private var inboxDamaged = false
+    private var waitingSupplement: QueuedPrompt?
+    private var heldSettlement: [String: Any]?
+    private var members: [ExplorationMember] = []
+    private var unresolved: [ActionReceipt] = []
+    private var watches: [LogSubscription] = []
+    private var openTasks: [OpenTask] = []
+    private var taskSteps: [String] = []
     private var requestFailed = false
     private var lastModelFailure: String?
     var isProcessing: Bool { busy }
@@ -76,7 +92,15 @@ final class ConversationView: NSView, WKNavigationDelegate {
     private var queuePaused = false
     private var editingQueueIDs: Set<Int> = []
     private var nextTurnID = 0
-    private var activeTurnID: Int?
+    private var activeTurnID: Int? {
+        didSet {
+            if activeTurnID == nil {
+                waitingSupplement = nil
+                heldSettlement = nil
+                supplements.removeAll()
+            }
+        }
+    }
     private var activePrompt: QueuedPrompt?
     private var completedResponseTurn: Int?
     private var pendingFinalReply: String?
@@ -107,6 +131,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
     var onRemoteLoginRequired: ((SSHConnection) -> Void)?
     /// 把文件夹拖到输入框上时交回宿主，沿用“拖文件夹新建对话”。
     var onFolderDrop: ((URL) -> Void)?
+    var onPreviewFile: ((URL, String?) -> Void)?
     var onAgentActivity: ((String, Bool) -> Void)?
 
     /// 对话界面里的进度行：只在关键节点更新，不展示模型的内部思考文本。
@@ -329,7 +354,14 @@ final class ConversationView: NSView, WKNavigationDelegate {
         activeTurnID = nil
         stopRequest = nil
         queue.removeAll()
+        queuePaused = false
+        members = []
+        unresolved = []
+        watches = []
+        taskSteps = []
+        openTasks = []
         composer.clearAttachments()
+        restoreInbox()
     }
 
     private func bindInputHistory() {
@@ -465,6 +497,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
         }
 
         composer.isRemote = { [weak self] in self?.usesSSH == true }
+        bindTaskControls(composer)
         composer.onSend = { [weak self] text, attachments in
             self?.submit(text, isWhiteboard: false, attachments: attachments)
         }
@@ -509,6 +542,10 @@ final class ConversationView: NSView, WKNavigationDelegate {
                 self.composer.canSend = true
                 self.onAgentActivity?("空闲会话已关闭", false)
                 return
+            }
+            if let task = self.activePrompt, !self.updateSuspended {
+                self.composer.draftText = [self.composer.draftText, task.text].filter { !$0.isEmpty }.joined(separator: "\n")
+                self.composer.restoreAttachments(task.attachments)
             }
             self.starting = false
             self.pendingStart.removeAll()
@@ -594,7 +631,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
 
     private var usesSSH: Bool { RemoteProjects.load(projectDirectory) != nil }
 
-    private func submit(_ text: String, isWhiteboard: Bool, attachments: [PromptAttachment] = []) {
+    private func submit(_ text: String, isWhiteboard: Bool, attachments: [PromptAttachment] = [], allowControl: Bool = true) {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if relocationCloseSnapshot != nil || agent.isInputClosedForRelocation {
             if !cleaned.isEmpty { composer.draftText = [composer.draftText, text].filter { !$0.isEmpty }.joined(separator: "\n") }
@@ -603,6 +640,24 @@ final class ConversationView: NSView, WKNavigationDelegate {
             return
         }
         guard !cleaned.isEmpty || !attachments.isEmpty else { resumeQueue(); return }
+        if allowControl, busy, !isWhiteboard, attachments.isEmpty, !updateSuspended, stopRequest == nil {
+            let intent = cleaned.trimmingCharacters(in: CharacterSet(charactersIn: "。！!"))
+            if ["停", "停止", "暂停", "先停一下", "停一下", "/stop"].contains(intent) {
+                _ = interruptCurrent()
+                return
+            }
+            if ["现在到哪一步了", "进度", "进度如何", "/status"].contains(intent) {
+                jsCall("addUpdateNotice", taskSteps.first(where: { $0.hasPrefix("› ") }) ?? activityLabel ?? "正在处理")
+                return
+            }
+            if ["先别改", "停止修改", "只改", "别测了", "不要测试", "只读", "不要修改", "不要再"].contains(where: intent.hasPrefix) {
+                let item = QueuedPrompt(id: nextQueueID, text: cleaned)
+                nextQueueID += 1
+                queue.append(item)
+                interrupt(with: item.id)
+                return
+            }
+        }
         if !cleaned.isEmpty { inputHistory.record(cleaned) }
         let item = QueuedPrompt(id: nextQueueID, text: cleaned, isWhiteboard: isWhiteboard, attachments: attachments)
         nextQueueID += 1
@@ -639,11 +694,21 @@ final class ConversationView: NSView, WKNavigationDelegate {
         activeTurnID = turn
         activePrompt = item
         lastModelFailure = nil
+        attemptFailure = nil
+        members.removeAll()
+        taskSteps.removeAll()
         pendingFinalReply = nil
         completedResponseTurn = nil
         busy = true
         requestFailed = false
         turnPromptSent = false
+        guard saveInbox() else {
+            activePrompt = nil
+            activeTurnID = nil
+            busy = false
+            pause(item, issue: "请核对队列记录")
+            return
+        }
         jsAddUser(item)
         setActivity("正在处理…")
         onAgentActivity?("正在处理…", true)
@@ -676,6 +741,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
             interruption?.queue = queue
             interruption?.queuePaused = queuePaused
         }
+        saveInbox()
         composer.setQueue(queue, paused: queuePaused)
         onQueueChanged?(queue, queuePaused)
     }
@@ -729,7 +795,8 @@ final class ConversationView: NSView, WKNavigationDelegate {
         if let priority = pendingInterrupt { item = priority; pendingInterrupt = nil }
         else if !queue.isEmpty { item = queue.removeFirst() }
         else { return }
-        publishQueue()
+        composer.setQueue(queue, paused: queuePaused)
+        onQueueChanged?(queue, queuePaused)
         deliver(item)
     }
 
@@ -816,6 +883,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
             return
         }
         stopRequest = StopRequest(turnID: turn)
+        if heldSettlement != nil { stopRequest?.settled = true; heldSettlement = nil }
         setActivity("正在停止…")
         onAgentActivity?("正在停止当前任务…", true)
         agent.request(["type": "abort"]) { [weak self] response in
@@ -1295,13 +1363,14 @@ final class ConversationView: NSView, WKNavigationDelegate {
         let respond: (Bool) -> Void = { [weak self] accepted in
             self?.agent.request(["type": "extension_ui_response", "id": id, "confirmed": accepted])
         }
-        guard event["title"] as? String == "允许 ChatGPT 调用应用？",
+        guard let title = event["title"] as? String,
+              ["允许 ChatGPT 调用应用？", "允许分支实验？", "允许后台任务？", "允许委派任务？", "允许推送？"].contains(title),
               let message = event["message"] as? String, message.utf16.count <= 32000,
               let parent = window, parent.isVisible, parent.attachedSheet == nil,
               !isHiddenOrHasHiddenAncestor, stopRequest == nil, !updateSuspended else { respond(false); return }
 
         let alert = NSAlert()
-        alert.messageText = "允许 ChatGPT 调用应用？"
+        alert.messageText = title
         alert.addButton(withTitle: "取消")
         alert.addButton(withTitle: "允许一次")
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 220))
@@ -1332,6 +1401,31 @@ final class ConversationView: NSView, WKNavigationDelegate {
     private func handle(_ event: [String: Any]) {
         switch event["type"] as? String {
         case "extension_ui_request":
+            if event["method"] as? String == "setStatus", let status = event["statusText"] as? String {
+                let bytes = Data(status.utf8)
+                switch event["statusKey"] as? String {
+                case "f-agents":
+                    guard busy, stopRequest == nil,
+                          let rows = try? JSONDecoder().decode([ExplorationMember].self, from: bytes) else { return }
+                    members = rows
+                    let done = rows.filter { $0.state != "running" && $0.state != "queued" }.count
+                    setActivity("探索进度  " + String(done) + " / " + String(rows.count))
+                    return
+                case "f-tasks":
+                    openTasks = (try? JSONDecoder().decode([OpenTask].self, from: bytes)) ?? []
+                    return
+                case "f-steps":
+                    taskSteps = (try? JSONDecoder().decode([String].self, from: bytes)) ?? []
+                    return
+                case "f-watches":
+                    watches = (try? JSONDecoder().decode([LogSubscription].self, from: bytes)) ?? []
+                    return
+                case "f-receipts":
+                    unresolved = (try? JSONDecoder().decode([ActionReceipt].self, from: bytes)) ?? []
+                    return
+                default: break
+                }
+            }
             if event["method"] as? String == "confirm" { confirmAppCall(event); return }
             if event["method"] as? String == "setStatus", event["statusKey"] as? String == "f-gpt-models" {
                 refreshCatalog()
@@ -1381,9 +1475,7 @@ final class ConversationView: NSView, WKNavigationDelegate {
             // Publish the completed answer only after the whole turn settles.
             case "error":
                 pendingFinalReply = nil
-                clearActivity()
-                let message = update["error"] as? String ?? "未知错误"
-                showModelFailure(message)
+                attemptFailure = update["error"] as? String ?? "请求未完成"
             default:
                 break
             }
@@ -1393,21 +1485,23 @@ final class ConversationView: NSView, WKNavigationDelegate {
                   message["role"] as? String == "assistant" else { return }
             pendingFinalReply = PiConversation.finalReply(message)
             if message["stopReason"] as? String == "error" {
-                requestFailed = true
-                clearActivity()
-                let detail = message["errorMessage"] as? String ?? "模型服务未能完成请求"
-                showModelFailure(detail)
+                attemptFailure = message["errorMessage"] as? String ?? "模型服务未能完成请求"
             } else if message["stopReason"] as? String == "aborted" {
+                attemptFailure = nil
                 // busy 留给 agent_settled 收尾，避免队列在一轮真正结束前抢跑
                 clearActivity()
                 onAgentActivity?("已停止", false)
             } else {
+                attemptFailure = nil
                 if message["stopReason"] as? String == "stop",
                    !(message["content"] as? [[String: Any]] ?? []).contains(where: { $0["type"] as? String == "toolCall" }) {
                     completedResponseTurn = activeTurnID
                     if updateSuspended || deferredContinuation { interruption?.promptCompleted = true }
                 }
             }
+
+        case "auto_retry_start":
+            if stopRequest == nil { setActivity("正在重试…") }
 
         case "thinking_level_changed":
             if let level = event["level"] as? String, !restoringUpdateSelection {
@@ -1416,8 +1510,18 @@ final class ConversationView: NSView, WKNavigationDelegate {
             }
 
         case "agent_settled":
+            guard activeTurnID != nil || stopRequest != nil else { return }
+            if waitingSupplement != nil, stopRequest == nil {
+                heldSettlement = event
+                return
+            }
             clearActivity()
-            if activeTurnID != nil, let reply = pendingFinalReply, !requestFailed {
+            if let failure = attemptFailure, stopRequest == nil, event["aborted"] as? Bool != true {
+                requestFailed = true
+                showModelFailure(failure)
+            }
+            attemptFailure = nil
+            if activeTurnID != nil, let reply = pendingFinalReply, !requestFailed, stopRequest == nil {
                 jsCall("endAssistant", reply)
                 if stopRequest == nil { recordDailyPaperOverview(reply) }
             }
@@ -1451,12 +1555,13 @@ final class ConversationView: NSView, WKNavigationDelegate {
         case "image_gen": return "正在生成图片…"
         case "codex_apps": return "正在访问 ChatGPT 应用…"
         case "web_search", "fetch", "browser", "browser_read": return "正在检索资料…"
-        case "subagent", "workflow": return "正在协作处理…"
+        case "subagent", "workflow", "list_agents", "send_message", "interrupt_agent": return "正在协作…"
         case "task_scheduler", "schedule": return "正在安排任务…"
+        case "bus", "resource_scope", "maintenance_scope", "goal_flow", "skill": return "正在处理…"
         default:
             if base.hasPrefix("whiteboard") { return "正在编辑画板…" }
             if base.hasPrefix("gmail") { return "正在整理邮件…" }
-            return "正在使用 " + base
+            return "正在处理…"
         }
     }
 
@@ -1489,11 +1594,14 @@ final class ConversationView: NSView, WKNavigationDelegate {
 
     /// 画板输入框一次只接当前项目：切换项目时先断开上一个会话的回调。
     func detachBoardOptions() {
+        sharedComposer = nil
         onQueueChanged = nil
         composer.onOptionsChanged = nil
     }
 
     func shareOptions(with other: GlassComposer) {
+        sharedComposer = other
+        bindTaskControls(other)
         other.history = inputHistory
         other.isRemote = composer.isRemote
         other.setModel(composer.modelName)
@@ -1734,6 +1842,11 @@ final class ConversationView: NSView, WKNavigationDelegate {
             NSWorkspace.shared.open(file)
             return
         }
+        if action.navigationType == .linkActivated, url.scheme == "f-project", url.host == "open", !usesSSH,
+           let file = Self.projectReference(url, root: projectDirectory) {
+            onPreviewFile?(file, url.fragment)
+            return
+        }
         // Only explicit HTTPS link clicks open a browser; generated content never navigates this WebView.
         if action.navigationType == .linkActivated, url.scheme?.lowercased() == "https",
            url.host != nil, url.user == nil, url.password == nil {
@@ -1762,5 +1875,212 @@ final class ConversationView: NSView, WKNavigationDelegate {
             object["defaultModel"] as? String ?? "pi",
             object["defaultThinkingLevel"] as? String ?? "high"
         )
+    }
+}
+
+extension ConversationView {
+    static func projectReference(_ link: URL, root: URL) -> URL? {
+        let root = root.standardizedFileURL.resolvingSymlinksInPath()
+        guard let encoded = URLComponents(url:link,resolvingAgainstBaseURL:false)?.percentEncodedPath,
+              let path = String(encoded.dropFirst()).removingPercentEncoding,
+              !path.isEmpty, !path.utf8.contains(0) else { return nil }
+        let file = URL(fileURLWithPath:path, relativeTo:root).standardizedFileURL.resolvingSymlinksInPath()
+        guard file.path.hasPrefix(root.path + "/"),
+              (try? file.resourceValues(forKeys:[.isRegularFileKey]).isRegularFile) == true else { return nil }
+        return file
+    }
+
+    private var inboxFile: URL { conversationDirectory.appendingPathComponent("harness/inbox-v1.json") }
+
+    @discardableResult
+    private func saveInbox() -> Bool {
+        guard boardID != nil, !updateSuspended, !deferredContinuation else { return true }
+        guard !inboxDamaged else { return false }
+        let pending = [pendingInterrupt].compactMap { $0 } + queue
+        let sent = [activePrompt].compactMap { $0 } + supplements + [waitingSupplement].compactMap { $0 }
+        do {
+            try TaskInbox(version: 1, queued: pending, dispatched: sent).save(inboxFile)
+            return true
+        } catch {
+            queuePaused = true
+            jsCall("showError", "无法保存队列，已暂停发送")
+            return false
+        }
+    }
+
+    private func restoreInbox() {
+        inboxDamaged = false
+        guard boardID != nil else { return }
+        do {
+            guard let saved = try TaskInbox.read(inboxFile) else { return }
+            queue = saved.queued
+            queuePaused = !queue.isEmpty
+            nextQueueID = max(nextQueueID, ((queue + saved.dispatched).map(\.id).max() ?? -1) + 1)
+            if !saved.dispatched.isEmpty {
+                let original = saved.dispatched.map(\.text).joined(separator: "\n")
+                composer.draft = ComposerDraft(text: "请先核对上次操作，不重复执行已完成的步骤。\n" + original,
+                                               attachments: Array(saved.dispatched.flatMap(\.attachments).prefix(PromptAttachment.maximumCount)))
+                interruptionNotice = "上次任务未确认完成，已恢复到草稿"
+            }
+            composer.setQueue(queue, paused: queuePaused)
+        } catch {
+            inboxDamaged = true
+            queuePaused = true
+            interruptionNotice = "队列记录无法读取，请先核对原文件"
+        }
+    }
+
+    func addReference(_ item: PromptAttachment) {
+        composer.restoreAttachments([item])
+        composer.focus()
+    }
+
+    private func bindTaskControls(_ input: GlassComposer) {
+        input.isWorking = busy
+        input.onTaskMenu = { [weak self] source, button in self?.showTasks(from: source, button: button) }
+        input.onSupplement = { [weak self] text, items in self?.supplement(text, attachments: items) }
+    }
+
+    private func showTasks(from input: GlassComposer, button: NSButton) {
+        let menu = NSMenu()
+        func add(_ title: String, _ key: String, _ value: String = "") {
+            let item = NSMenuItem(title: title, action: #selector(taskAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = [key, value]
+            menu.addItem(item)
+        }
+        func detail(_ value: String, in menu: NSMenu) {
+            let title = value.replacingOccurrences(of: "\n", with: " ")
+            let item = NSMenuItem(title: String(title.prefix(55)) + (title.count > 55 ? "…" : ""),
+                                  action: #selector(taskAction(_:)), keyEquivalent: "")
+            item.target = self
+            item.toolTip = value
+            item.representedObject = ["copy", value]
+            menu.addItem(item)
+        }
+        if busy {
+            add("暂停任务", "pause")
+            if members.contains(where: { $0.state == "running" }) { add("停止全部探索", "stop", "all") }
+            menu.addItem(.separator())
+        }
+        if !taskSteps.isEmpty {
+            for step in taskSteps { detail(step, in: menu) }
+            menu.addItem(.separator())
+        }
+        if !busy && !openTasks.isEmpty {
+            for task in openTasks {
+                add("继续 · " + String(task.title.prefix(28)) + " · " + String(task.step.prefix(25)), "resume", task.id)
+            }
+            menu.addItem(.separator())
+        }
+        if !watches.isEmpty {
+            for watch in watches { add("停止观察 · " + String(watch.title.prefix(45)), "unwatch", watch.id) }
+            menu.addItem(.separator())
+        }
+        if !members.isEmpty {
+            for member in members {
+                let item = NSMenuItem(title: member.summary, action: nil, keyEquivalent: "")
+                if member.state == "running", let id = member.childId {
+                    let sub = NSMenu()
+                    let stop = NSMenuItem(title: "停止该方向", action: #selector(taskAction(_:)), keyEquivalent: "")
+                    stop.target = self
+                    stop.representedObject = ["stop", id]
+                    sub.addItem(stop)
+                    item.submenu = sub
+                } else if !member.details.isEmpty {
+                    let sub = NSMenu()
+                    for row in member.details { detail(row, in: sub) }
+                    item.submenu = sub
+                }
+                menu.addItem(item)
+            }
+            menu.addItem(.separator())
+        }
+        if !unresolved.isEmpty && !busy {
+            for row in unresolved {
+                add("待核对 · " + row.kind + " · " + String(row.id.prefix(6)), "check", row.id)
+            }
+            menu.addItem(.separator())
+        }
+        let options = [("自动", ""), ("仅方案", "/plan "), ("深入分析", "/deep "),
+                       ("只读探索 · CBI", "/explore "), ("分支实验 · 需上传", "/experiment ")]
+        for (title, prefix) in options {
+            let item = NSMenuItem(title: title, action: #selector(GlassComposer.selectTaskMode(_:)), keyEquivalent: "")
+            item.target = input
+            item.representedObject = prefix
+            if input.taskPrefix == prefix { item.state = .on }
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height + 4), in: button)
+    }
+
+    @objc private func taskAction(_ item: NSMenuItem) {
+        guard let pair = item.representedObject as? [String], pair.count == 2 else { return }
+        switch pair[0] {
+        case "copy":
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(pair[1], forType: .string)
+        case "pause": _ = interruptCurrent()
+        case "resume":
+            guard !busy, queue.isEmpty else { NSSound.beep(); return }
+            submit("/resume " + pair[1], isWhiteboard: false)
+        case "stop":
+            guard busy, agent.isRunning else { return }
+            agent.request(["type": "prompt", "message": "/agent-stop " + pair[1], "streamingBehavior": "steer"]) { [weak self] reply in
+                if reply["success"] as? Bool != true { self?.jsCall("showError", "停止请求未送达") }
+            }
+        case "unwatch":
+            guard agent.isRunning else { return }
+            agent.request(["type":"prompt", "message":"/unwatch " + pair[1], "streamingBehavior":"steer"]) { [weak self] reply in
+                if reply["success"] as? Bool != true { self?.jsCall("showError","停止观察请求未送达") }
+            }
+        case "check":
+            guard !busy, composer.draftText.isEmpty else { NSSound.beep(); return }
+            composer.draftText = "/checked " + pair[1]
+            composer.focus()
+        default: break
+        }
+    }
+
+    private func supplement(_ text: String, attachments: [PromptAttachment]) {
+        guard busy, turnPromptSent, stopRequest == nil, !updateSuspended, waitingSupplement == nil,
+              let turn = activeTurnID, !text.hasPrefix("/"), attachments.issue(remote: usesSSH) == nil,
+              var command = try? attachments.command(text) else {
+            submit(text, isWhiteboard: false, attachments: attachments, allowControl: false)
+            return
+        }
+        let item = QueuedPrompt(id: nextQueueID, text: text, attachments: attachments)
+        nextQueueID += 1
+        waitingSupplement = item
+        guard saveInbox() else { waitingSupplement = nil; pause(item, issue: "补充未发送"); return }
+        command["streamingBehavior"] = "steer"
+        agent.request(command) { [weak self] response in
+            guard let self, self.activeTurnID == turn, self.waitingSupplement?.id == item.id else { return }
+            self.waitingSupplement = nil
+            if response["success"] as? Bool == true {
+                self.supplements.append(item)
+                self.jsAddUser(item)
+                self.saveInbox()
+            } else {
+                self.pause(item, issue: "补充未送达，已保留在队列")
+            }
+            if let end = self.heldSettlement {
+                self.heldSettlement = nil
+                let disposition = (response["data"] as? [String: Any])?["disposition"] as? String
+                if disposition != "started" || self.stopRequest != nil { self.handle(end) }
+            }
+        }
+    }
+}
+
+extension GlassComposer {
+    fileprivate var taskPrefix: String {
+        ["/plan ", "/deep ", "/explore ", "/experiment "].first(where: draftText.hasPrefix) ?? ""
+    }
+
+    @objc fileprivate func selectTaskMode(_ item: NSMenuItem) {
+        guard let prefix = item.representedObject as? String else { return }
+        draftText = prefix + String(draftText.dropFirst(taskPrefix.count))
+        focus()
     }
 }

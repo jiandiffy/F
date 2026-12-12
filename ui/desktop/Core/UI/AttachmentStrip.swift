@@ -1,5 +1,6 @@
 import AppKit
 import QuickLookThumbnailing
+import QuickLookUI
 
 /// NSTextView is the drag destination over the text itself. Keep ordinary text edits native.
 class AttachmentTextView: NSTextView {
@@ -213,9 +214,12 @@ private final class AttachmentThumbnail: NSView {
     private let label = NSTextField(labelWithString: "")
     private let removeButton = NSButton()
     private var request: QLThumbnailGenerator.Request?
+    private let attachment: PromptAttachment
+    private var preview: NSPopover?
     var preferredWidth: CGFloat { label.isHidden ? 48 : min(184, label.intrinsicContentSize.width + 72) }
 
     init(item: PromptAttachment) {
+        attachment = item
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 10
@@ -255,6 +259,36 @@ private final class AttachmentThumbnail: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func mouseDown(with event: NSEvent) {
+        if let preview, preview.isShown { preview.close(); return }
+        let content = NSViewController()
+        switch attachment {
+        case .file(let file):
+            guard file.isReadable, let quick = QLPreviewView(frame: .zero, style: .compact) else { NSSound.beep(); return }
+            quick.previewItem = file.url as NSURL
+            quick.autostarts = true
+            content.view = quick
+        case .image(let image):
+            guard let data = Data(base64Encoded: image.base64), let original = NSImage(data: data) else { return }
+            let view = NSImageView()
+            view.imageScaling = .scaleProportionallyUpOrDown
+            view.image = original
+            content.view = view
+        }
+        let popover = NSPopover()
+        popover.contentViewController = content
+        popover.behavior = .transient
+        let size = window?.contentView?.bounds.size ?? NSSize(width: 600, height: 500)
+        popover.contentSize = NSSize(width: min(560, max(160, size.width - 60)), height: min(420, max(120, size.height - 170)))
+        preview = popover
+        popover.show(relativeTo: bounds, of: self, preferredEdge: .maxY)
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil { preview?.close(); preview = nil }
+        super.viewWillMove(toWindow: newWindow)
+    }
 
     private func loadThumbnail(_ url: URL) {
         let request = QLThumbnailGenerator.Request(fileAt: url, size: NSSize(width: 36, height: 36),

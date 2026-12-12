@@ -20,6 +20,13 @@ export function remoteSkillFileSystem(remote, run) {
       for(let i=0;i<fields.length-1;i+=2) entries.push({name:fields[i],type:fields[i+1],target:{displayPath:path.posix.join(target.displayPath,fields[i])}});
       return entries;
     },
+    async tailProjectLog(relative, signal) {
+      const root = quote(remote.cwd);
+      const file = quote(path.posix.resolve(remote.cwd,relative));
+      const command = 'set -e; root=$(cd ' + root + ' && pwd -P); file=$(realpath ' + file + '); ' +
+        'case "$file" in "$root"/*) test -f "$file" && tail -c 65536 "$file";; *) exit 1;; esac';
+      return (await run(command,signal)).toString();
+    },
     async readText(target, signal) {
       const data=await run(`cat < ${quote(target.displayPath)}`,signal);
       try { return new TextDecoder('utf-8',{fatal:true}).decode(data); }

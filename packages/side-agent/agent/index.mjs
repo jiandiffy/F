@@ -1,3 +1,4 @@
+import { explore, directionsSchema } from './explore.mjs';
 import { readFile, writeFile, rename } from 'node:fs/promises';
 import { SubagentManager, spawnProvider } from './manager.mjs';
 import path from 'node:path';
@@ -31,13 +32,27 @@ export async function mountSubagents(ctx, options) {
     });
     ctx.effect(() => () => manager.dispose());
     ctx.tools.register({ name: 'subagent', label: 'Subagent',
-      description: 'Start an independent managed child and return its id. spawn starts fresh; fork inherits completed turns. Completion returns to this conversation. Use for focused delegation.',
-      parameters: objectSchema({ prompt: stringSchema, label: stringSchema, provider: { type: 'string', enum: ['spawn','fork'] },
+      description: 'For read-only exploration pass directions only, then compare evidence, contradictions and unresolved questions. For one delegated task pass prompt and label. spawn starts fresh, fork inherits completed turns. Do not repeat completed work.',
+      parameters: objectSchema({ directions:directionsSchema, prompt: stringSchema, label: stringSchema, provider: { type: 'string', enum: ['spawn','fork'] },
         cwd: stringSchema, model: { type: 'string', enum: ['deepseek-v4.1-flash'] }, model_provider: { type: 'string', enum: ['cbi'] }, reasoning_effort: { type: 'string', enum: ['medium'] },
-        maxDepth: { type: 'integer', minimum: 0, maximum: 2, description: 'Absolute depth cap. Only the staged workflow can create grandchildren, once with at most three experiments. Grandchildren cannot delegate.' }, outputSchema: { type: 'object', additionalProperties: true } }, ['prompt','label']),
+        maxDepth: { type: 'integer', minimum: 0, maximum: 2, description: 'Absolute depth cap. Only the staged workflow can create grandchildren, once with at most three experiments. Grandchildren cannot delegate.' }, outputSchema: { type: 'object', additionalProperties: true } }, []),
       async execute(_id, args, signal, _update, context) {
         if (Number(process.env.F_AGENT_DEPTH ?? 0) > 0) throw new Error('Only workflow split may create grandchildren, once with at most three children');
         const parent = snapshotParent(context);
+        if (args.directions) {
+          if (Object.keys(args).some(key => key !== 'directions')) throw Error('探索只接受 directions，不继承会话或切换项目');
+          if (manager.exploring) throw Error('已有探索正在进行');
+          const controller = new AbortController();
+          manager.exploring = controller;
+          try {
+            const stop = signal ? AbortSignal.any([signal,controller.signal]) : controller.signal;
+            const report = await explore(manager,parent,args.directions,stop,rows => {
+              context.ui?.setStatus?.('f-agents',JSON.stringify(rows));
+            });
+            return result(report);
+          } finally { manager.exploring = undefined; }
+        }
+        if (!args.prompt?.trim() || !args.label?.trim()) throw Error('请提供任务和成员名称');
         const activation = await manager.startActivation({ provider: args.provider ?? 'spawn', label: args.label,
           request: { parent, prompt: [{ type: 'text', text: args.prompt }], cwd: args.cwd, outputSchema: args.outputSchema,
             maxDepth: args.maxDepth, agentOptions: { ...(args.model ? { model: args.model } : {}),
@@ -64,6 +79,16 @@ export async function mountSubagents(ctx, options) {
       parameters: objectSchema({ childId: stringSchema }), async execute(_id, args, _signal, _update, context) {
         await manager.interrupt(snapshotParent(context), args.childId); return result({ interrupted: true });
       } });
+    ctx.host.on(ctx, 'input', async (event,context) => {
+      if (!['rpc','interactive'].includes(event.source) || Number(process.env.F_AGENT_DEPTH ?? 0)) return;
+      const match = /^\/agent-stop (all|[a-f0-9-]{36})$/.exec(event.text);
+      if (!match) return;
+      try {
+        if (match[1] === 'all') manager.exploring?.abort();
+        else await manager.interrupt(snapshotParent(context),match[1]);
+      } catch (error) { context.ui?.notify?.(error.message,'error'); }
+      return { action:'handled' };
+    });
     ctx.host.on(ctx, 'agent_before_settle', async (event, context) => {
       if (event.outcome === 'aborted') await manager.dispose();
       await manager.drain(snapshotParent(context), context.signal);

@@ -387,7 +387,11 @@ final class FileBrowserView: NSView, NSTextViewDelegate {
 
     private let backButton = NSButton()
     private let titleLabel = NSTextField(labelWithString: "")
-    private let externalEditButton = NSButton()
+    var onAttach: ((PromptAttachment) -> Void)?
+    private let attachButton = NSButton()
+    private let moreButton = NSButton()
+    private var showingSource = false
+    private var previewStamp: String?
     private let listScroll = NSScrollView()
     private let listView = FileListDocumentView()
     private let previewHost = NSView()
@@ -412,14 +416,20 @@ final class FileBrowserView: NSView, NSTextViewDelegate {
         titleLabel.drawsBackground = false
         addSubview(titleLabel)
 
-        externalEditButton.isBordered = false
-        externalEditButton.image = NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: "在默认应用中编辑")
-        externalEditButton.contentTintColor = .secondaryLabelColor
-        externalEditButton.toolTip = "在默认应用中编辑"
-        externalEditButton.target = self
-        externalEditButton.action = #selector(editInDefaultApplication)
-        externalEditButton.isHidden = true
-        addSubview(externalEditButton)
+        for (button, name, title, action) in [
+            (attachButton, "plus.bubble", "加入对话", #selector(attachPreview)),
+            (moreButton, "ellipsis", "更多", #selector(previewActions))
+        ] {
+            button.isBordered = false
+            button.image = NSImage(systemSymbolName:name, accessibilityDescription:title)
+            button.contentTintColor = .secondaryLabelColor
+            button.toolTip = title
+            button.setAccessibilityLabel(title)
+            button.isHidden = true
+            button.target = self
+            button.action = action
+            addSubview(button)
+        }
 
         listScroll.drawsBackground = false
         listScroll.hasVerticalScroller = true
@@ -460,10 +470,11 @@ final class FileBrowserView: NSView, NSTextViewDelegate {
         titleLabel.frame = NSRect(
             x: 26,
             y: bounds.height - headerHeight + 7,
-            width: max(0, bounds.width - (externalEditButton.isHidden ? 34 : 58)),
+            width: max(0, bounds.width - (previewing ? 84 : 34)),
             height: 15
         )
-        externalEditButton.frame = NSRect(x: bounds.width - 26, y: bounds.height - 24, width: 20, height: 20)
+        attachButton.frame = NSRect(x: bounds.width - 54, y: bounds.height - 25, width: 24, height: 22)
+        moreButton.frame = NSRect(x: bounds.width - 26, y: bounds.height - 24, width: 20, height: 20)
 
         let contentHeight = max(0, bounds.height - headerHeight)
         listScroll.frame = NSRect(x: 0, y: 0, width: bounds.width, height: contentHeight)
@@ -483,7 +494,8 @@ final class FileBrowserView: NSView, NSTextViewDelegate {
         guard flushPendingEdits() else { return }
         previewing = false
         previewURL = nil
-        externalEditButton.isHidden = true
+        attachButton.isHidden = true
+        moreButton.isHidden = true
         editor = nil
         editingURL = nil
         previewHost.isHidden = true
@@ -503,13 +515,17 @@ final class FileBrowserView: NSView, NSTextViewDelegate {
         needsLayout = true
     }
 
-    private func showPreview(_ url: URL) {
+    private func showPreview(_ url: URL, source: Bool = false) {
         guard flushPendingEdits() else { return }
         editor = nil
         editingURL = nil
         previewing = true
         previewURL = url
-        externalEditButton.isHidden = isEditableTextFile(url)
+        showingSource = source
+        previewStamp = try? FileSelection.stamp(for:url)
+        attachButton.isHidden = onAttach == nil
+        moreButton.isHidden = false
+        needsLayout = true
         previewHost.isHidden = false
         listScroll.isHidden = true
         titleLabel.stringValue = url.lastPathComponent
@@ -755,6 +771,7 @@ final class FileBrowserView: NSView, NSTextViewDelegate {
             }
             if let error = coordinationError ?? writeError as NSError? { throw error }
             document.editor.savedText = document.editor.string
+            if previewURL == document.url { previewStamp = try? FileSelection.stamp(for:document.url) }
             return true
         } catch {
             showError("无法保存（草稿已保留）：\(error.localizedDescription)")
@@ -831,7 +848,8 @@ final class FileBrowserView: NSView, NSTextViewDelegate {
         }
 
         if ["png", "jpg", "jpeg", "gif", "webp", "heic", "bmp", "tiff", "svg"].contains(ext) {
-            let view = NSImageView()
+            let view = FileImageView()
+            view.toolTip = "拖出选区后加入对话"
             view.image = NSImage(contentsOf: url)
             view.imageScaling = .scaleProportionallyUpOrDown
             return view
@@ -844,6 +862,14 @@ final class FileBrowserView: NSView, NSTextViewDelegate {
             return view
         }
 
+        if !showingSource {
+            if ["csv","tsv"].contains(ext) || (ext == "xlsx" && FileGrid.interpreter != nil) {
+                return FileGrid(url:url)
+            }
+            if ["md","markdown"].contains(ext), let size = try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize, size < 250_000 {
+                return markdownPreview(url)
+            }
+        }
         if isTextLike(url), isEditableTextFile(url) {
             return makeTextEditor(url)
         }
@@ -985,7 +1011,166 @@ final class FileBrowserView: NSView, NSTextViewDelegate {
            type.conforms(to: .text) || type.conforms(to: .sourceCode) || type.conforms(to: .plainText) { return true }
         // README/Makefile and newly renamed extensionless files are editable too;
         // do not mistake NUL-containing or invalid UTF-8 binary data for text.
-        guard let data = try? Data(contentsOf: url), data.count < 2_000_000, !data.contains(0) else { return false }
+        guard let size = try? url.resourceValues(forKeys:[.fileSizeKey]).fileSize, size < 2_000_000,
+              let data = try? Data(contentsOf: url), data.count < 2_000_000, !data.contains(0) else { return false }
         return String(data: data, encoding: .utf8) != nil
+    }
+}
+
+extension FileBrowserView {
+    /// Only link clicks inside the active project reach this entry.
+    func revealReference(_ url: URL, location: String?) {
+        guard flushPendingEdits() else { return }
+        showPreview(url, source: location?.hasPrefix("L") == true)
+        guard let location, let number = Int(location.dropFirst().prefix(while: \.isNumber)), number > 0 else { return }
+        if let pdf = previewHost.subviews.first as? PDFView, let page = pdf.document?.page(at: number - 1) {
+            pdf.go(to: page)
+        } else if let text = (previewHost.subviews.first as? NSScrollView)?.documentView as? NSTextView {
+            let string = text.string as NSString
+            var start = 0
+            for _ in 1..<number {
+                guard start < string.length else { return }
+                start = NSMaxRange(string.lineRange(for: NSRange(location: start,length: 0)))
+            }
+            let range = string.lineRange(for: NSRange(location:start,length:0))
+            text.setSelectedRange(range)
+            text.scrollRangeToVisible(range)
+        }
+    }
+
+    @objc private func previewActions() {
+        guard let url = previewURL else { return }
+        let menu = NSMenu()
+        func add(_ name: String, _ action: Selector) {
+            let item = NSMenuItem(title: name, action: action, keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+        }
+        if ["csv","tsv","md","markdown"].contains(url.pathExtension.lowercased()) {
+            add(showingSource ? "预览" : "编辑源文件", #selector(toggleSource))
+        }
+        if previewHost.subviews.first is PDFView || previewHost.subviews.first is NSImageView {
+            add("放大", #selector(zoomInPreview))
+            add("缩小", #selector(zoomOutPreview))
+            add("适合窗口", #selector(fitPreview))
+            menu.addItem(.separator())
+        }
+        add("在默认应用中打开", #selector(editInDefaultApplication))
+        add("在访达中显示", #selector(revealInFinder))
+        add("复制路径", #selector(copyPreviewPath))
+        add("另存为…", #selector(savePreviewCopy))
+        menu.popUp(positioning:nil, at:NSPoint(x:0,y:22), in:moreButton)
+    }
+
+    @objc private func toggleSource() {
+        if let url = previewURL { showPreview(url, source: !showingSource) }
+    }
+    @objc private func zoomInPreview() { zoom(1.2) }
+    @objc private func zoomOutPreview() { zoom(1 / 1.2) }
+    @objc private func fitPreview() { zoom(1) }
+
+    private func zoom(_ factor: CGFloat) {
+        if let pdf = previewHost.subviews.first as? PDFView {
+            if factor == 1 { pdf.autoScales = true }
+            else { pdf.autoScales = false; pdf.scaleFactor *= factor }
+        }
+        if let view = previewHost.subviews.first as? FileImageView { view.zoom(factor) }
+    }
+    @objc private func revealInFinder() {
+        if let url = previewURL { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+    }
+    @objc private func copyPreviewPath() {
+        if let url = previewURL { copyPath(of: FileItem(url:url,isDirectory:false,name:url.lastPathComponent)) }
+    }
+    @objc private func savePreviewCopy() {
+        guard let url = previewURL, flushPendingEdits(), let window else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = url.lastPathComponent
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let destination = panel.url, destination != url else { return }
+            do {
+                let data = try Data(contentsOf: url, options:.mappedIfSafe)
+                try data.write(to: destination, options:.atomic)
+            } catch { self?.showError("无法另存文件") }
+        }
+    }
+
+    @objc private func attachPreview() {
+        guard let url = previewURL, let view = previewHost.subviews.first, flushPendingEdits() else { return }
+        guard let stamp = previewStamp, (try? FileSelection.stamp(for: url)) == stamp else {
+            showError("文件已变化，请重新打开再引用")
+            return
+        }
+        var selection: FileSelection?
+        if let table = view as? FileGrid {
+            guard let cells = table.reference(), cells.stamp == stamp else { showError("请核对表格范围"); return }
+            selection = cells
+        } else if let pdf = view as? PDFView, let doc = pdf.document,
+                  let page = pdf.currentSelection?.pages.first ?? pdf.currentPage {
+            let n = doc.index(for:page) + 1
+            let end = pdf.currentSelection?.pages.last.map { doc.index(for:$0) + 1 } ?? n
+            let location = n == end ? "第 \(n) 页" : "第 \(n)–\(end) 页"
+            let text = pdf.currentSelection?.string ?? page.string ?? ""
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+               let image = PromptImage.encode(page.thumbnail(of: NSSize(width: 1400,height: 1800),for:.cropBox),name: url.lastPathComponent + " · " + location) {
+                onAttach?(.image(image))
+                return
+            }
+            selection = FileSelection(location:location,text:text,stamp:stamp)
+        } else if let photo = view as? FileImageView, let image = photo.attachment(name: url.lastPathComponent) {
+            onAttach?(.image(image))
+            return
+        } else if let player = (view as? AVPlayerView)?.player {
+            let time = player.currentTime().seconds
+            if time.isFinite { selection = FileSelection(location: String(format:"%.2f 秒",time),text:"",stamp:stamp) }
+        } else if let text = (view as? NSScrollView)?.documentView as? NSTextView, text.selectedRange().length > 0 {
+            let range = text.selectedRange()
+            let edited = text.string as NSString
+            let snippet = edited.substring(with:range)
+            var label = "选段"
+            if text === editor || !["md","markdown"].contains(url.pathExtension.lowercased()) {
+                let start = edited.substring(to:range.location).filter { $0 == "\n" }.count + 1
+                let end = start + snippet.dropLast().filter { $0 == "\n" }.count
+                label = start == end ? "L\(start)" : "L\(start)–\(end)"
+            }
+            selection = FileSelection(location:label,text:snippet,stamp:stamp)
+        }
+        onAttach?(.file(PromptFile(path:url.path,selection:selection)))
+    }
+
+    private func markdownPreview(_ url: URL) -> NSView {
+        let scroll = makeTextScroll()
+        let body = NSTextView(frame:.zero)
+        body.isEditable = false
+        body.isSelectable = true
+        body.drawsBackground = false
+        body.textContainerInset = NSSize(width:12,height:12)
+        body.autoresizingMask = [.width]
+        body.textContainer?.widthTracksTextView = true
+        body.isVerticallyResizable = true
+        let rendered = NSMutableAttributedString()
+        var code = false
+        for raw in readText(url).components(separatedBy:"\n") {
+            if raw.hasPrefix("```") { code.toggle(); continue }
+            let level = raw.prefix { $0 == "#" }.count
+            let title = !code && (1...6).contains(level) && raw.dropFirst(level).first == " "
+            var line = title ? String(raw.dropFirst(level + 1)) : raw
+            if !code && line.hasPrefix("- ") { line = "•  " + line.dropFirst(2) }
+            var font = NSFont.systemFont(ofSize:13)
+            if title { font = .systemFont(ofSize:CGFloat(max(14,22 - level * 2)),weight:.medium) }
+            if code { font = .monospacedSystemFont(ofSize:12,weight:.regular) }
+            let part = NSMutableAttributedString(string:line + "\n",attributes:[.font:font,.foregroundColor:NSColor.labelColor])
+            if #available(macOS 12.0, *), !code, let inline = try? AttributedString(markdown:line + "\n", options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace)) {
+                let formatted = NSAttributedString(inline)
+                part.setAttributedString(formatted)
+                let all = NSRange(location:0,length:part.length)
+                part.addAttributes([.font:font,.foregroundColor:NSColor.labelColor],range:all)
+                part.removeAttribute(.link, range:all)
+            }
+            rendered.append(part)
+        }
+        body.textStorage?.setAttributedString(rendered)
+        scroll.documentView = body
+        return scroll
     }
 }

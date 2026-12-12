@@ -9,6 +9,33 @@ extension GlassComposer {
         let other = dir.appendingPathComponent("试验 数据.csv")
         try Data("local fixture".utf8).write(to: file)
         try Data("col\n1".utf8).write(to: other)
+        let memberData = Data(#"{"label":"A","state":"completed","finding":"a","evidence":["source.txt:1"],"elapsedMs":2300}"#.utf8)
+        let member = try JSONDecoder().decode(ExplorationMember.self, from: memberData)
+        expect(member.details.contains("依据 · source.txt:1") && member.summary.hasSuffix("2 秒"), "completed exploration exposes evidence and measured time")
+        let reference = dir.appendingPathComponent("source.txt")
+        try Data("选中文本".utf8).write(to: reference)
+        let selected = FileSelection(location: "L1", text: "选中文本", stamp: try FileSelection.stamp(for: reference))
+        let document = PromptFile(path: reference.path, selection: selected)
+        let excerpt: [PromptAttachment] = [.file(document)]
+        let message = try FilePrompt.message("说明", files: [document])
+        expect(FilePrompt.parse(message).names == ["source.txt · L1"] && FilePrompt.parse(message).text == "说明", "file selection in history")
+        expect(excerpt.issue(remote: false) == nil, "selection stamp on initial dispatch")
+        try Data("replacement".utf8).write(to: reference, options: .atomic)
+        expect(excerpt.issue(remote: false) != nil, "outdated selection must not be dispatched")
+        let inbox = dir.appendingPathComponent("queue/inbox.json")
+        let snapshot = TaskInbox(version: 1, queued: [QueuedPrompt(id: 5, text: "later", attachments: excerpt)],
+                                 dispatched: [QueuedPrompt(id: 4, text: "uncertain")])
+        try snapshot.save(inbox)
+        let inboxCopy = try TaskInbox.read(inbox)
+        expect(inboxCopy?.queued.first?.attachments == excerpt && inboxCopy?.dispatched.first?.id == 4, "sent items remain separate after restart")
+        try TaskInbox(version: 1, queued: [], dispatched: []).save(inbox)
+        expect(!FileManager.default.fileExists(atPath: inbox.path), "settled queue removes its snapshot")
+        let local = URL(string: "f-project://open/.%2Fsource.txt#L1")!
+        expect(ConversationView.projectReference(local, root: dir)?.path == reference.resolvingSymlinksInPath().path, "open a user-clicked local reference")
+        let link = dir.appendingPathComponent("escape.txt")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: URL(fileURLWithPath: "/etc/hosts"))
+        let outside = URL(string: "f-project://open/.%2Fescape.txt")!
+        expect(ConversationView.projectReference(outside, root: dir) == nil, "symlinks cannot leave the project")
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         board.setString("plain", forType: .string)

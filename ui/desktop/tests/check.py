@@ -18,9 +18,15 @@ NATIVE = ('queue', 'plugin', 'history-navigation', 'file-browser', 'whiteboard',
           'project-stress', 'project-mutation', 'paper-media', 'browser', 'gmail', 'daily-paper',
           'provider-login', 'versions', 'update')
 TOPICS = {
+    'agent-scope': ('agent-tools', 'unit/aios-bus.test.mjs', 'unit/aios-control.test.mjs',
+                    'unit/aios-child-relay-sdk.test.mjs', 'unit/aios-hmr-sdk.test.mjs',
+                    'unit/aios-maintenance-integration.test.mjs'),
+    'file-leases': ('unit/aios-leases.test.mjs', 'unit/whiteboard-leases.test.mjs'),
+    'scheduler': ('unit/task-scheduler.test.mjs', 'scheduled-commands'),
     'input': ('queue',), 'history': ('history-navigation',), 'board': ('viewport',),
     'chat': ('queue', 'paper-media'), 'files': ('file-browser',),
-    'blender': ('blender',), 'harness': ('harness',), 'swift': ('swift',),
+    **({'blender': ('blender',)} if (ROOT / 'packages/blender/agent').is_dir() else {}),
+    'harness': ('harness',), 'swift': ('swift',),
     'checks': ('checks',), 'docs': ('docs',), 'codex': ('codex',),
 }
 PACKAGES = {
@@ -68,6 +74,16 @@ def git_changes():
 def topic(path):
     if path.endswith('.md'):
         return 'docs'
+    if path in ('runtime/concurrency/leases.mjs', 'packages/agent-bus/agent/leases.mjs'):
+        return 'file-leases'
+    if path.startswith('packages/agent-bus/agent/') and Path(path).stem in ('bus', 'control', 'tasks', 'index'):
+        return 'agent-scope'
+    if path.startswith('packages/blender/agent/') or path == 'runtime/harness/tests/blender.test.mjs':
+        return 'blender'
+    if path.startswith('packages/task-scheduler/agent/'):
+        return 'scheduler'
+    if path == 'ui/desktop/Resources/file-grid.py':
+        return 'files'
     if path.startswith('ui/desktop/Plugins/'):
         return 'plugin'
     if path.startswith(('runtime/harness/src/codex/', 'runtime/harness/tests/codex.', 'runtime/agent/scripts/codex-',
@@ -75,6 +91,8 @@ def topic(path):
         return 'codex'
     if path.startswith('runtime/agent/') and 'provider' in path:
         return 'provider-login'
+    if path == 'runtime/harness/tests/helpers.mjs':
+        return 'unit/subagent'
     if path.startswith('runtime/harness/tests/') and path.endswith('.test.mjs'):
         return 'unit/' + Path(path).name
     if path.startswith('packages/') and '/agent/' in path:
@@ -122,7 +140,7 @@ def topic(path):
             if name in ('run-' + suite + '-tests', suite + '-regression'):
                 return suite
     if path.endswith('.swift'):
-        if name in ('Composer', 'AttachmentStrip', 'PromptQueue', 'PromptAttachments', 'ConversationView'):
+        if name in ('Composer', 'AttachmentStrip', 'PromptQueue', 'PromptAttachments', 'TaskInbox', 'ConversationView'):
             return 'input'
         if name in ('RootView', 'GlobalComposer'):
             return 'history-navigation' if name == 'RootView' else 'queue'
@@ -163,6 +181,11 @@ def command(suite):
         if Path(case).name != case or not case.endswith('.test.mjs'):
             raise ValueError(suite)
         return [str(NODE), '--test', str(HARNESS / case)]
+    if suite == 'agent-tools':
+        return [str(NODE), '--test', '--test-name-pattern=^(real SDK|deactivation|newly mounted|unloaded tools)',
+                str(HARNESS / 'aios-adversarial.test.mjs')]
+    if suite == 'scheduled-commands':
+        return [str(NODE), '--test', '--test-name-pattern=^two scheduler processes', str(HARNESS / 'framework.test.mjs')]
     if suite == 'provider-bridge':
         return [str(NODE), '--test', str(ROOT / 'runtime/agent/scripts/test-codebuddy-tool-replay.mjs')]
     if suite == 'docs':
@@ -173,7 +196,7 @@ def command(suite):
         return [sys.executable, '-B', str(TESTS / f'run-{suite}-tests.py')]
     if suite == 'swift':
         desktop = TESTS.parent
-        return ['swiftc', '-typecheck', str(desktop / 'main.swift'),
+        return ['swiftc', '-typecheck', '-target', os.uname().machine + '-apple-macos11.0', str(desktop / 'main.swift'),
                 *map(str, sorted((desktop / 'Core').rglob('*.swift'))),
                 *map(str, sorted((desktop / 'Plugins').glob('*/*.swift')))]
     if suite == 'codex':
@@ -206,6 +229,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='f-check-') as directory:
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
         env.pop('F_AGENT_ID', None)
+        env.pop('F_PROJECT_STORE', None)
         for key in ('F_BOARD_DIR', 'F_CONVERSATION_DIR', 'F_DATA_DIRECTORY', 'F_TASK_DIRECTORY'):
             env[key] = str(Path(directory) / key)
         for suite in suites:

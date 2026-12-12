@@ -84,6 +84,7 @@ final class PiRPC {
         let boardDirectory = boardDirectory ?? BoardStore.directory(for: workingDirectory)
         try? FileManager.default.createDirectory(at: boardDirectory, withIntermediateDirectories: true)
         env["F_BOARD_DIR"] = boardDirectory.path
+        env["F_PROJECT_STORE"] = BoardStore.directory(for: workingDirectory).path
         if let conversationDirectory { env["F_CONVERSATION_DIR"] = conversationDirectory.path }
         else { env.removeValue(forKey: "F_CONVERSATION_DIR") }
         env["F_PROJECT"] = workingDirectory.path

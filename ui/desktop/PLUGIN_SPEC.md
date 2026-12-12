@@ -287,11 +287,16 @@ HMR 只替换通过下列契约编写的本机 Agent 插件，在当前对话的
 Workflow 通过 Cordis Service、依赖和 effect 接入，不加载 Swift UI。旧专家投票、双审批、JavaScript
 script/parallel/pipeline 执行接口已经移除。旧历史保留，但不继续执行旧的复杂目标状态。
 
-`goal_flow` 的复杂目标和 `workflow` 使用同一个阶段引擎。简单目标仍使用 delivered/simplify/test。
+日常对话直接使用工具，不要求 `goal_flow`。只有显式分支实验可启动复杂目标，`workflow` 与 `goal_flow` 共享阶段引擎。用户选择严格审核的简单目标仍可走 delivered/simplify/test。既有任务按原版本续接。
+
+- `/plan` 限制在读取范围。`/deep` 可用 `bus plan` 记录 title 与有序 steps，`tasks` 查询，`progress` 需 taskId、revision、evidence 和新工具回执。仅用户可通过 `/resume <id>` 继续指定计划。
+- `/explore` 通过 `subagent` 的 directions 提交 2 至 6 组 label、question。每组使用独立的 CBI 上下文，至多同时运行两个。返回 finding、evidence、uncertainty、next 和每个方向的状态。不可混用普通委派参数。用户通过 `/agent-stop <childId|all>` 停止指定方向或整组。
+- `task_scheduler watch` 需要 title、项目内相对路径 file、不同的字面标记 failed 和 completed、截止时间 until。可选 everyMs 至少 5000，默认 30000。failuresOnly 默认开启。`/unwatch <id>` 仅取消观察。
+- 原生任务菜单通过 RPC setStatus 接收 JSON 数组。f-tasks 为可续接任务，f-steps 为当前步骤，f-agents 为探索成员，f-watches 为观察项，f-receipts 为结果待核对的动作。状态提示不能授权操作。
 
 | action | 输入与行为 |
 | --- | --- |
-| begin | goal、可选 artifact/paths/repository；先排除凭据并上传原始 Git 快照，成功后进入 planning |
+| begin | goal、repository、可选 artifact/paths。原生确认私有仓库后排除凭据并上传原始 Git 快照，成功后进入 planning |
 | plan | tree；节点有唯一 id、title、objective、可选 children，根的 children 按顺序对应阶段 |
 | propose | 为每个入选固定版本派出3位方向作者，summary 最多200字，另有 method、hypothesis、evaluation |
 | review | 主 Agent 提交 judgments，每项 candidateId/valid/reason，加 distinctness；只让被否决者重提 |

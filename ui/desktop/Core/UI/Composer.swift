@@ -131,6 +131,7 @@ final class ComposerTextView: AttachmentTextView {
     private let inputUndoManager = UndoManager()
     override var undoManager: UndoManager? { inputUndoManager }
     var onPlainReturn: (() -> Void)?
+    var onCommandReturn: (() -> Void)?
     var onHistory: ((Bool) -> Bool)?
 
     // Secondary click must not open editing/lookup menus or change the selection.
@@ -163,6 +164,10 @@ final class ComposerTextView: AttachmentTextView {
         let modifiers = event.modifierFlags.intersection([.shift, .option, .command, .control])
         if (event.keyCode == 126 || event.keyCode == 125), modifiers.isEmpty, !hasMarkedText(),
            atHistoryBoundary(older: event.keyCode == 126), onHistory?(event.keyCode == 126) == true {
+            return
+        }
+        if isReturn, modifiers == .command, !hasMarkedText() {
+            onCommandReturn?()
             return
         }
         if isReturn, modifiers.isEmpty, !hasMarkedText() {
@@ -210,6 +215,11 @@ final class GlassComposer: NSView, NSTextViewDelegate {
         didSet { optionsBar.isHidden = !showsOptions; needsLayout = true }
     }
     var onSend: ((String, [PromptAttachment]) -> Void)?
+    var onSupplement: ((String, [PromptAttachment]) -> Void)?
+    var onTaskMenu: ((GlassComposer, NSButton) -> Void)?
+    var isWorking = false { didSet { supplementButton.isHidden = !isWorking; needsLayout = true } }
+    private let taskButton = NSButton()
+    private let supplementButton = NSButton()
     /// 拖入文件夹时交回宿主，保持原来的“拖文件夹新建对话”。
     var onFolderDrop: ((URL) -> Void)? {
         didSet { attachmentStrip.onFolderDrop = onFolderDrop }
@@ -284,6 +294,20 @@ final class GlassComposer: NSView, NSTextViewDelegate {
         attachmentButton.target = self
         attachmentButton.action = #selector(chooseFiles)
         addSubview(attachmentButton)
+        for (button, icon, title, action) in [
+            (taskButton, "slider.horizontal.3", "任务与协作", #selector(showTaskMenu)),
+            (supplementButton, "arrow.turn.down.right", "补充到当前任务（⌘↩）", #selector(sendSupplement))
+        ] {
+            button.isBordered = false
+            button.image = NSImage(systemSymbolName: icon, accessibilityDescription: title)
+            button.contentTintColor = .secondaryLabelColor
+            button.toolTip = title
+            button.setAccessibilityLabel(title)
+            button.target = self
+            button.action = action
+            addSubview(button)
+        }
+        supplementButton.isHidden = true
         attachmentStrip.onChange = { [weak self] in
             self?.needsLayout = true
             self?.onSizeChange?()
@@ -312,6 +336,7 @@ final class GlassComposer: NSView, NSTextViewDelegate {
         textView.isContinuousSpellCheckingEnabled = false
         textView.delegate = self
         textView.onPlainReturn = { [weak self] in self?.submit() }
+        textView.onCommandReturn = { [weak self] in self?.sendSupplement() }
         textView.onHistory = { [weak self] older in self?.recallHistory(older: older) ?? false }
         textView.attachmentStrip = attachmentStrip
     }
@@ -326,7 +351,9 @@ final class GlassComposer: NSView, NSTextViewDelegate {
     override func layout() {
         super.layout()
         attachmentButton.frame = NSRect(x: 13, y: 5, width: 24, height: 22)
-        let barWidth = min(optionsBar.fittingWidth(), max(0, bounds.width - 54))
+        taskButton.frame = NSRect(x: 40, y: 5, width: 24, height: 22)
+        supplementButton.frame = NSRect(x: 67, y: 5, width: 24, height: 22)
+        let barWidth = min(optionsBar.fittingWidth(), max(0, bounds.width - (isWorking ? 107 : 80)))
         optionsBar.frame = NSRect(x: bounds.width - barWidth - 12, y: 7, width: barWidth, height: 18)
 
         let scrollY: CGFloat = 29
@@ -472,15 +499,22 @@ final class GlassComposer: NSView, NSTextViewDelegate {
         onSizeChange?()
     }
 
-    private func submit() {
+    @objc private func showTaskMenu() {
+        guard canSend else { return }
+        onTaskMenu?(self, taskButton)
+    }
+
+    @objc private func sendSupplement() { submit(supplement: isWorking) }
+
+    private func submit(supplement: Bool = false) {
         guard canSend, attachmentStrip.validate() else { return }
         let text = textView.string.trimmingCharacters(in: .whitespacesAndNewlines)
         let items = attachments
         guard !text.isEmpty || !items.isEmpty else { onEmptySubmit?(); return }
-        guard let onSend else { return }
+        guard let send = supplement ? onSupplement : onSend else { return }
         if !text.isEmpty { history?.record(text) }
         draft = ComposerDraft()
-        onSend(text, items)
+        send(text, items)
     }
 
     func restoreAttachments(_ items: [PromptAttachment]) { attachmentStrip.append(items) }

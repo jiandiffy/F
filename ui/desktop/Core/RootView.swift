@@ -147,6 +147,14 @@ final class RootView: NSView {
          [leftButton, addButton, bottomButton, rightButton, dropHint]).forEach(addSubview)
         addSubview(overlayDock)
         whiteboardView.composer = overlayDock.composer
+        fileBrowser.onAttach = { [weak self] item in
+            guard let self else { return }
+            if self.mode == .conversation { self.activeConversation.addReference(item) }
+            else {
+                self.overlayDock.composer.restoreAttachments([item])
+                self.overlayDock.composer.focus()
+            }
+        }
         overlayDock.messagesProvider = { [weak self] in self?.activeConversation.recentMessages() ?? [] }
         overlayDock.onSizeChange = { [weak self] in self?.needsLayout = true }
         overlayDock.composer.onSend = { [weak self] text, attachments in
@@ -719,6 +727,12 @@ final class RootView: NSView {
     }
 
     private func wireConversation(_ view: ConversationView) {
+        view.onPreviewFile = { [weak self, weak view] url, location in
+            guard let self, view === self.activeConversation, self.plugins.isEnabled("files"),
+                  self.fileBrowser.flushPendingEdits() else { return }
+            if !self.rightOpen { self.toggleRight() }
+            if self.rightOpen { self.fileBrowser.revealReference(url, location: location) }
+        }
         view.onProjectChanged = { [weak self, weak view] url in
             guard let self, let view, view === self.activeConversation else { return }
             self.setProject(url)

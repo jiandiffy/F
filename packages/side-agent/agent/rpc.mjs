@@ -43,13 +43,12 @@ export class ChildRPC {
         if (event.type === 'message_end' && event.message?.role === 'assistant') {
           const message = event.message;
           const content = message.content?.filter(c => c.type === 'text' && c.text) ?? [];
-          if (content.length) this.output = content;
+          this.output = content;
           this.stopReason = message.stopReason;
-          if (message.stopReason === 'error') this.failed = true;
         }
         onEvent(event);
         if (event.type === 'agent_settled') {
-          const stopReason = event.aborted ? 'aborted' : this.failed || this.stopReason === 'error' ? 'error' :
+          const stopReason = event.aborted || this.stopReason === 'aborted' ? 'aborted' : this.stopReason === 'error' || !this.stopReason ? 'error' :
             this.stopReason === 'length' ? 'max-tokens' : 'completed';
           this.settle?.({ output: this.output, stopReason }); this.settle = undefined;
         }
@@ -65,7 +64,7 @@ export class ChildRPC {
     return response;
   }
   async prompt(message) {
-    this.output = []; this.failed = false; this.stopReason = undefined;
+    this.output = []; this.stopReason = undefined;
     const result = new Promise(resolve => { this.settle = resolve; });
     const accepted = await this.request('prompt', { message });
     if (accepted?.disposition === 'handled') throw new Error('Child prompt was handled without starting a run');

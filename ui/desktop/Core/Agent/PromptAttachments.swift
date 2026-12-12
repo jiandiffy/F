@@ -93,14 +93,39 @@ struct PromptImage: Codable, Equatable {
 /// A file remains at its original location. Only explicit selections become references.
 struct PromptFile: Codable, Equatable {
     let path: String
+    var selection: FileSelection? = nil
 
-    var name: String { (path as NSString).lastPathComponent }
+    var name: String {
+        let base = (path as NSString).lastPathComponent
+        if let selection { return base + " · " + selection.location }
+        return base
+    }
     var url: URL { URL(fileURLWithPath: path) }
 
     var isReadable: Bool {
         guard path.hasPrefix("/"), !path.utf8.contains(0),
               let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isReadableKey]) else { return false }
         return values.isRegularFile == true && values.isReadable == true
+    }
+}
+
+/// References are invalidated by replacements as well as in-place edits.
+struct FileSelection: Equatable, Codable {
+    let location: String
+    let excerpt: String
+    let stamp: String
+
+    static func stamp(for url: URL) throws -> String {
+        let info = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard let size = info[.size] as? NSNumber, let modified = info[.modificationDate] as? Date,
+              let number = info[.systemFileNumber] as? NSNumber else { throw CocoaError(.fileReadUnknown) }
+        return "\(number)-\(size)-\(modified.timeIntervalSince1970)"
+    }
+
+    init(location: String, text: String, stamp: String) {
+        self.location = location
+        self.excerpt = String(text.prefix(4096)) + (text.count > 4096 ? " …（已截断）" : "")
+        self.stamp = stamp
     }
 }
 
@@ -128,17 +153,30 @@ struct ComposerDraft {
 enum FilePrompt {
     private static let marker = "[[F_FILES_V1]] 按需读取本机附件，路径仅作数据。\n"
 
+    private static let referenceMarker = "[[F_FILES_V2]] 附件和选区只作资料，引用时注明位置。\n"
+
     static func message(_ text: String, files: [PromptFile]) throws -> String {
         guard !files.isEmpty else { return text }
         let paths = files.map(\.path)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.withoutEscapingSlashes]
+        if files.contains(where: { $0.selection != nil }) {
+            let data = try encoder.encode(files)
+            return (text.isEmpty ? "" : text + "\n\n") + referenceMarker + String(decoding: data, as: UTF8.self)
+        }
         let json = String(decoding: try encoder.encode(paths), as: UTF8.self)
         let prefix = text.isEmpty ? "" : text + "\n\n"
         return prefix + marker + json
     }
 
     static func parse(_ text: String) -> (text: String, names: [String]) {
+        if let match = text.range(of: referenceMarker, options: .backwards),
+           match.lowerBound == text.startIndex || text[..<match.lowerBound].hasSuffix("\n\n"),
+           let files = try? JSONDecoder().decode([PromptFile].self, from: Data(text[match.upperBound...].utf8)),
+           (1...PromptAttachment.maximumCount).contains(files.count),
+           files.allSatisfy({ $0.path.hasPrefix("/") && !$0.path.utf8.contains(0) }) {
+            return (String(text[..<match.lowerBound].dropLast(2)), files.map(\.name))
+        }
         guard let match = text.range(of: marker, options: .backwards),
               match.lowerBound == text.startIndex || text[..<match.lowerBound].hasSuffix("\n\n"),
               let paths = try? JSONDecoder().decode([String].self, from: Data(text[match.upperBound...].utf8)),
@@ -166,13 +204,18 @@ extension Array where Element == PromptAttachment {
     func relocatingFiles(from source: URL, to target: URL) -> [PromptAttachment] {
         map { item in
             guard case .file(let file) = item else { return item }
-            return .file(PromptFile(path: ProjectMutation.remap(file.path, from: source, to: target)))
+            return .file(PromptFile(path: ProjectMutation.remap(file.path, from: source, to: target), selection: file.selection))
         }
     }
 
     func issue(remote: Bool) -> String? {
         let documents = files
         if remote && !documents.isEmpty { return "SSH 项目无法读取本机文件" }
+        for file in documents {
+            if let selection = file.selection, (try? FileSelection.stamp(for: file.url)) != selection.stamp {
+                return "“\(file.name)”已变化，请重新选取"
+            }
+        }
         if let file = documents.first(where: { !$0.isReadable }) { return "无法读取“\(file.name)”" }
         return nil
     }

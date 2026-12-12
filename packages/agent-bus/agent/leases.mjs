@@ -1,4 +1,4 @@
-import { mkdir, readFile, writeFile, rename, rmdir, realpath, lstat } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename, rmdir, realpath, lstat, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import os from 'node:os';
@@ -16,33 +16,67 @@ export function validateRectangle(rectangle) {
   return Object.fromEntries(['x','y','width','height'].map(k => [k, rectangle[k]]));
 }
 export const resourceOwner = context => process.env.F_AGENT_ID || context.sessionManager.getSessionId();
+function projectStore() {
+  const {F_PROJECT_STORE:root,F_BOARD_DIR:board} = process.env;
+  // Isolated and legacy hosts can replace the board without supplying a matching project.
+  return root && board && inside(path.resolve(board),path.resolve(root)) ? root : undefined;
+}
 export function resourceDirectory(context) {
-  const board = process.env.F_BOARD_DIR || path.join(os.homedir(), 'Library/Application Support/F/aios/projects', createHash('sha256').update(path.resolve(context.cwd)).digest('hex'));
+  const board = projectStore() || process.env.F_BOARD_DIR || path.join(os.homedir(), 'Library/Application Support/F/aios/projects', createHash('sha256').update(path.resolve(context.cwd)).digest('hex'));
   return path.join(board, 'harness/leases');
 }
-export function leasesFor(context) { return new ResourceLeases({ directory: resourceDirectory(context), project: context.cwd }); }
+export function leasesFor(context) {
+  const project = projectStore();
+  const board = project && process.env.F_BOARD_DIR ? path.relative(project,process.env.F_BOARD_DIR) : '';
+  return new ResourceLeases({ directory: resourceDirectory(context), project: context.cwd, board, store:project });
+}
 
 /** Durable reservations shared by every conversation/child using one project board. No timeout steals leases. */
 export class ResourceLeases {
-  constructor({ directory, project }) { this.directory = directory; this.project = path.resolve(project); }
-  async locked(operation) {
-    await mkdir(this.directory, { recursive: true, mode: 0o700 });
-    const lock = path.join(this.directory, 'transaction.lock');
+  constructor({ directory, project, board = '', store }) {
+    this.directory = directory; this.project = path.resolve(project); this.board = board; this.store = store;
+  }
+  // Import old reservations once under the project lock. Leave original files intact.
+  async importBoards(state) {
+    if (!this.store || state.boardsImported) return;
+    const directory = path.join(this.store,'conversations');
+    let entries;
+    try { entries = await readdir(directory,{withFileTypes:true}); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; entries = []; }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const board = path.join('conversations',entry.name);
+      const file = path.join(this.store,board,'harness/leases/leases.json');
+      try {
+        const old = JSON.parse(await readFile(file,'utf8'));
+        for (const lease of old.leases) state.leases.push({...lease,board});
+        state.pins.push(...old.pins);
+      } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    }
+    state.boardsImported = true;
+  }
+  async withDirectoryLock(directory,operation) {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const lock = path.join(directory, 'transaction.lock');
     let acquired = false;
     for (let attempt = 0; attempt < 100; attempt++) {
       try { await mkdir(lock); acquired = true; break; }
       catch (error) { if (error.code !== 'EEXIST') throw error; await new Promise(resolve => setTimeout(resolve, 20)); }
     }
     if (!acquired) throw new Error('Resource transaction is busy; no lock was removed');
-    try {
+    try { return await operation(); } finally { await rmdir(lock); }
+  }
+  async locked(operation) {
+    return this.withDirectoryLock(this.directory,async()=>{
       const file = path.join(this.directory, 'leases.json');
       const state = await readFile(file, 'utf8').then(JSON.parse, error => { if (error.code !== 'ENOENT') throw error; return { version: 1, leases: [], pins: [] }; });
+      await this.importBoards(state);
       const value = await operation(state);
       const temporary = path.join(this.directory, randomUUID() + '.tmp');
       await writeFile(temporary, JSON.stringify(state), { mode: 0o600 });
       await rename(temporary, file);
       return value;
-    } finally { await rmdir(lock); }
+    });
   }
   async normalized(raw) {
     if (typeof raw !== 'string' || !raw.trim() || /[*?\0]/.test(raw)) throw new Error('File scopes require a literal relative path');
@@ -64,11 +98,12 @@ export class ResourceLeases {
     const rect = rectangle && validateRectangle(rectangle);
     if (!files.length && !rect) throw new Error('Claim at least one path or board rectangle');
     return this.locked(state => {
+      if (state.pins.some(pin => pin.file && files.some(f=>overlapPath(pin.file,f)))) throw Error('File has an in-flight operation');
       for (const lease of state.leases) {
-        if (files.some(a => lease.paths.some(b => overlapPath(a, b))) || (rect && lease.rectangle && overlapRect(rect, lease.rectangle)))
+        if (files.some(a => lease.paths.some(b => overlapPath(a, b))) || (rect && (lease.board ?? '') === this.board && lease.rectangle && overlapRect(rect, lease.rectangle)))
           throw new Error(`Resource conflict with ${lease.owner} (${lease.id})`);
       }
-      const lease = { id: randomUUID(), owner, paths: files, rectangle: rect, purpose, createdAt: new Date().toISOString() };
+      const lease = { id: randomUUID(), owner, board:this.board, paths: files, rectangle: rect, purpose, createdAt: new Date().toISOString() };
       state.leases.push(lease); return lease;
     });
   }
@@ -90,14 +125,21 @@ export class ResourceLeases {
     });
   }
   checkBoard(state, { owner, leaseId, rectangle, rectangles = rectangle ? [rectangle] : [] }) {
-    const lease = state.leases.find(l => l.id === leaseId && l.owner === owner && l.rectangle);
+    const lease = state.leases.find(l => l.id === leaseId && l.owner === owner && (l.board ?? '') === this.board && l.rectangle);
     if (!lease) throw new Error('Claim a board rectangle with resource_scope before drawing');
     for (const rect of rectangles) if (!containsRect(lease.rectangle, validateRectangle(rect))) throw new Error('Board change exceeds the reserved rectangle');
     return lease;
   }
   async assertBoard(args) { return this.locked(state => this.checkBoard(state, args)); }
   /** Execute read/version-check/patch/atomic-save inside this lock to avoid stale whole-scene writes. */
-  async withBoardLease(args, operation) { return this.locked(async state => operation(this.checkBoard(state, args))); }
+  async withBoardLease(args, operation) {
+    return this.locked(async state => {
+      const lease = this.checkBoard(state,args);
+      if (!this.store || !this.board) return operation(lease);
+      // ProjectSceneWriter still owns the per-conversation scene lock.
+      return this.withDirectoryLock(path.join(this.store,this.board,'harness/leases'),()=>operation(lease));
+    });
+  }
   async pinFile({ owner, file, token = randomUUID(), required = true }) {
     const normalized = await this.normalized(path.relative(this.project, path.resolve(this.project, file)) || '.');
     return this.locked(state => {
@@ -105,8 +147,8 @@ export class ResourceLeases {
       if (conflicts.some(l => l.owner !== owner)) throw new Error('File belongs to another agent’s reservation');
       const lease = conflicts.find(l => l.owner === owner);
       if (!lease && required) throw new Error('Claim the file scope with resource_scope before editing');
-      if (!lease) return undefined;
-      state.pins.push({ token, leaseId: lease.id, owner }); return token;
+      if (state.pins.some(pin => pin.file && overlapPath(pin.file,normalized))) throw Error('File has an in-flight operation');
+      state.pins.push({ token, leaseId: lease?.id, owner, file:normalized }); return token;
     });
   }
   async pinLeases({ owner, leaseIds }) {

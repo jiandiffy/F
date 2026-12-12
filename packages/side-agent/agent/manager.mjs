@@ -46,6 +46,7 @@ export class SubagentManager extends Service {
   }
   async listChildren(parent) {
     return (await this.catalog(parent)).map(entry => ({ childId: entry.childId, provider: entry.provider, label: entry.label, cwd: entry.cwd, depth: entry.depth, state: this.active.has(entry.childId) ? 'running' : 'inactive',
+      group: entry.exploration, outcome: entry.outcome, startedAt: entry.startedAt, finishedAt: entry.finishedAt,
       mode: this.providers.has(entry.provider) ? 'continuable' : 'unknown' }));
   }
   async startActivation({ provider = 'spawn', label, request, signal, delivery = 'parent', childId }) {
@@ -73,6 +74,7 @@ export class SubagentManager extends Service {
     const controller = record.controller;
     let child, relay;
     try {
+      controller.signal.throwIfAborted();
       const remote = process.env.F_REMOTE_PROJECT && JSON.parse(process.env.F_REMOTE_PROJECT);
       const origin = remote?.cwd ?? parent.cwd;
       const cwd = request.execution && request.cwd ? path.resolve(origin, request.cwd) : entry?.cwd ?? path.resolve(origin, request.cwd ?? '.');
@@ -81,6 +83,10 @@ export class SubagentManager extends Service {
       await mkdir(directory, { recursive: true, mode: 0o700 });
       entry ??= { childId: id, provider, label: label ?? 'subagent', cwd, depth, agentOptions: route,
         sessionFile: path.join(directory, id + '.jsonl') };
+      if (request.exploration) entry.exploration = request.exploration;
+      entry.startedAt = new Date().toISOString();
+      delete entry.finishedAt;
+      delete entry.outcome;
       entry.agentOptions = route;
       entry.cwd = cwd;
       if (request.execution) entry.execution = request.execution;
@@ -101,6 +107,11 @@ export class SubagentManager extends Service {
       env.F_INHERITED_TOOL_ARGS = JSON.stringify(inheritedToolArgs());
       env.F_INHERITED_HMR = JSON.stringify(this.options.sharedPlugins?.() ?? []);
       env.F_INHERITED_CAPABILITIES = JSON.stringify([...new Set([...(this.options.sharedCapabilities?.() ?? []),...(entry.execution?.capabilities ?? [])])]);
+      if (entry.exploration) {
+        env.F_EXPLORER = '1';
+        env.F_INHERITED_HMR = '[]';
+        env.F_INHERITED_CAPABILITIES = '[]';
+      }
       if (entry.execution) {
         env.F_WORKFLOW_STATE_FILE = entry.execution.stateFile;
         env.F_WORKFLOW_ROLE = entry.execution.role;
@@ -127,6 +138,7 @@ export class SubagentManager extends Service {
       relay.on('error', error => this.ctx.logger.error(error));
       record.closeRelay = async () => { relay.close(); await reading; await scan(); };
       if (remote) env.F_REMOTE_PROJECT = JSON.stringify({ ...remote, cwd });
+      controller.signal.throwIfAborted();
       child = await backend.start({ cli: this.options.cli, entry, cwd: remote ? (process.env.F_LOCAL_PROJECT ?? process.cwd()) : cwd, env, parent,
         onEvent: event => this.ctx.emit('subagent/event', { childId: id, event }) });
       record.child = child;
@@ -140,6 +152,7 @@ export class SubagentManager extends Service {
       if (!childId) catalog.push(entry);
       await this.persist(parent);
       await request.started?.(id);
+      controller.signal.throwIfAborted();
       const prompt = request.prompt.map(c => c.text ?? '').join('\n');
       const instructions = request.outputSchema ? `\nReturn ONLY a JSON object matching this schema: ${JSON.stringify(request.outputSchema)}` : '';
       // Attach settlement handlers before catalog I/O, including an immediate RPC rejection.
@@ -168,7 +181,14 @@ export class SubagentManager extends Service {
             } catch (error) { value = { ...value, stopReason: 'error', diagnostic: 'Child output did not satisfy outputSchema: '+error.message }; }
           }
         } finally {
-          try { await child.dispose(); await record.closeRelay(); }
+          try {
+            await child.dispose();
+            await record.closeRelay();
+            entry.finishedAt = new Date().toISOString();
+            entry.outcome = value?.stopReason ?? 'error';
+            if (controller.signal.aborted) entry.outcome = 'aborted';
+            await this.persist(parent);
+          }
           finally {
             this.active.delete(id);
             signal?.removeEventListener('abort', onAbort);
@@ -197,7 +217,11 @@ export class SubagentManager extends Service {
     const entry = (await this.catalog(parent)).find(c => c.childId === id);
     if (!entry) throw new Error('Only an owned direct child can receive a message');
     const record = this.active.get(id);
-    if (record) return record.child.request('prompt', { message: text, streamingBehavior: 'steer' });
+    if (record) {
+      await record.ready;
+      if (!record.child || record.controller.signal.aborted) throw Error('该成员已停止');
+      return record.child.request('prompt', { message: text, streamingBehavior: 'steer' });
+    }
     return this.startActivation({ provider: entry.provider, childId: id, label: entry.label,
       request: { parent, prompt: [{ type: 'text', text }] }, signal, delivery: 'parent' });
   }
@@ -216,6 +240,7 @@ export class SubagentManager extends Service {
     } finally { signal?.removeEventListener('abort', abort); }
   }
   async dispose() {
+    this.exploring?.abort();
     for (const record of this.active.values()) record.controller.abort();
     await Promise.all([...this.active.values()].map(async r => { await r.ready; await r.child?.dispose(); await r.result; }));
   }

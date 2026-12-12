@@ -21,6 +21,7 @@ export class CapabilityBus extends Service {
     this.selectedCapabilities = new Set(); this.disabledCapabilities = new Set(); this.explicitDefaults = new Set(); this.authorizations = new Map();
     ctx.tools.onChange(() => { if (this.context && this.allowed !== undefined) this.applySelection(); });
   }
+  focus = new Set();
   catalog() {
     const groups = new Map(), registry = this.ctx.tools;
     // Pi retains tool definitions after scope disposal. Only host-owned tools and
@@ -33,7 +34,7 @@ export class CapabilityBus extends Service {
     }
     return [...groups.values()];
   }
-  permits(name) { return !this.explicit || ((this.allowed.has(name) || this.allowPatterns.some(pattern => matches(pattern, name))) && !this.denyPatterns.some(pattern => matches(pattern, name))); }
+  permits(name) { return !this.denyPatterns?.some(pattern => matches(pattern, name)) && (!this.explicit || this.allowed.has(name) || this.allowPatterns.some(pattern => matches(pattern, name))); }
   authorizeTools(owner, names) {
     names = [...names];
     if (names.some(name => !this.ctx.tools.entries.has(name) || !this.permits(name))) throw new Error('Host tool allowlist excludes HMR tools; explicitly authorize them before loading');
@@ -47,8 +48,8 @@ export class CapabilityBus extends Service {
     const catalog = this.catalog();
     const selected = new Set(catalog.flatMap(group => {
       const enabled = group.name === 'core' || (!this.disabledCapabilities.has(group.name) &&
-        (this.selectedCapabilities.has(group.name) || this.explicitDefaults.has(group.name)));
-      return group.tools.filter(name => (enabled || [...this.authorizations.values()].some(names => names.has(name))) && this.permits(name));
+        (this.focus.has(group.name) || this.selectedCapabilities.has(group.name) || this.explicitDefaults.has(group.name)));
+      return group.tools.filter(name => (process.env.F_EXPLORER !== '1' || ['read','ls','find','grep','skill'].includes(name)) && (enabled || [...this.authorizations.values()].some(names => names.has(name))) && this.permits(name));
     }));
     this.ctx.host.pi.setActiveTools([...selected]);
     return catalog.map(group => ({ ...group, active: group.tools.some(name => selected.has(name)) }));

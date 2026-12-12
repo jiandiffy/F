@@ -17,7 +17,9 @@ input.on('line',line=>{
   send({id:r.id,type:'response',success:true,data:{disposition:'started'}});
   if(r.message.startsWith('hang')) return;
   setTimeout(()=>{
-   const text=r.message.startsWith('ambiguous')?'Summary\\n\u0060\u0060\u0060json\\n{"count":2}\\n\u0060\u0060\u0060\\n\u0060\u0060\u0060json\\n{"count":3}\\n\u0060\u0060\u0060':r.message.startsWith('fenced')?'Summary\\n\u0060\u0060\u0060json\\n{"count":2}\\n\u0060\u0060\u0060':r.message.includes('Return ONLY')?' {"count":2} ':r.message;
+   const exploring = process.env.F_EXPLORER === '1' && process.env.F_INHERITED_HMR === '[]' && process.env.F_INHERITED_CAPABILITIES === '[]';
+   if (exploring) send({type:'message_end',message:{role:'assistant',stopReason:'error',content:[]}});
+   const text=exploring ? JSON.stringify({finding:'isolated',evidence:['file:1'],uncertainty:'none',next:'verify'}) : r.message.startsWith('ambiguous')?'Summary\\n\u0060\u0060\u0060json\\n{"count":2}\\n\u0060\u0060\u0060\\n\u0060\u0060\u0060json\\n{"count":3}\\n\u0060\u0060\u0060':r.message.startsWith('fenced')?'Summary\\n\u0060\u0060\u0060json\\n{"count":2}\\n\u0060\u0060\u0060':r.message.includes('Return ONLY')?' {"count":2} ':r.message;
    send({type:'message_end',message:{role:'assistant',stopReason:r.message==='fail'?'error':'stop',content:[{type:'text',text}]}});
    send({type:'agent_end'});
    send({type:'agent_settled',aborted:false});

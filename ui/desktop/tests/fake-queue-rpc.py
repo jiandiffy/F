@@ -51,10 +51,17 @@ while True:
         elif kind == 'get_available_thinking_levels':
             reply(command, dict(levels=['off', 'high']))
         elif kind == 'prompt':
+            if active and command.get('streamingBehavior') == 'steer':
+                reply(command, dict(disposition='queued'))
+                continue
             active = command['message']
             reply(command, dict(disposition='started'))
             finish_at = time.monotonic() + (20 if 'HOLD' in active else .16)
             emit(dict(type='message_start', message=dict(role='assistant')))
+            if active == 'RETRY_OK':
+                emit(dict(type='message_end', message=dict(role='assistant', stopReason='error', errorMessage='temporarily unavailable')))
+                emit(dict(type='auto_retry_start'))
+                emit(dict(type='message_start', message=dict(role='assistant')))
         elif kind == 'switch_session':
             session_file = command['sessionPath']
             reply(command)

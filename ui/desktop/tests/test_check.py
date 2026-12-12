@@ -17,7 +17,13 @@ class CheckTests(unittest.TestCase):
     def test_blender_and_web(self):
         self.assertEqual(check.plan(['packages/blender/agent/render.mjs', 'packages/excalidraw/web/src/toolbar.jsx']),
                          (['blender', 'viewport'], []))
-        self.assertEqual(check.plan(['blender', 'harness']), (['harness'], []))
+        installed = (check.ROOT / 'packages/blender/agent').is_dir()
+        self.assertEqual('blender' in check.TOPICS, installed)
+        if installed:
+            self.assertEqual(check.plan(['blender', 'harness']), (['harness'], []))
+            self.assertEqual(check.plan(['blender', 'runtime/harness/tests/blender.test.mjs']), (['blender'], []))
+        else:
+            self.assertEqual(check.plan(['blender', 'harness']), (['harness'], ['blender']))
 
     def test_codex_runs_offline_login_and_tool_fixtures(self):
         paths = ['runtime/agent/scripts/provider-auth.mjs', 'runtime/agent/scripts/gpt-catalog.mjs',
@@ -30,6 +36,18 @@ class CheckTests(unittest.TestCase):
                  'runtime/harness/src/core/kernel.mjs']
         self.assertEqual(check.plan(paths), (['history-navigation', 'queue', 'unit/kernel.test.mjs'], []))
         self.assertEqual(check.plan(['project-stress']), (['project-stress'], []))
+
+    def test_agent_scope_includes_sdk_and_cross_board_leases_without_pressure_runs(self):
+        suites, unknown = check.plan(['packages/agent-bus/agent/control.mjs', 'packages/agent-bus/agent/leases.mjs',
+                                      'runtime/concurrency/leases.mjs', 'packages/task-scheduler/agent/index.mjs'])
+        self.assertEqual(unknown, [])
+        self.assertIn('agent-tools', suites)
+        self.assertIn('unit/aios-control.test.mjs', suites)
+        self.assertIn('unit/whiteboard-leases.test.mjs', suites)
+        self.assertIn('scheduled-commands', suites)
+        self.assertEqual(suites.count('unit/aios-leases.test.mjs'), 1)
+        self.assertNotIn('unit/aios-adversarial.test.mjs', suites)
+        self.assertIn('--test-name-pattern=', check.command('agent-tools')[2])
 
     def test_unknown_topic_is_reported(self):
         self.assertEqual(check.plan(['typo']), ([], ['typo']))
@@ -46,6 +64,10 @@ class CheckTests(unittest.TestCase):
                     self.assertNotIn(Path(arg).name, ('test-cbi.mjs', 'prepare-update.py', 'run-computer-use-tests.py'))
                     if arg.endswith(('.py', '.mjs', '.swift')):
                         self.assertTrue(Path(arg).is_file(), arg)
+
+    def test_swift_matches_release_deployment_target(self):
+        args = check.command('swift')
+        self.assertTrue(args[args.index('-target') + 1].endswith('-apple-macos11.0'))
 
     def test_python_runners_parse(self):
         for file in check.TESTS.glob('*.py'):

@@ -15,7 +15,9 @@ python3 ui/desktop/tests/check.py --list
 
 | 主题 | 运行内容 |
 | --- | --- |
-| `input` | 附件、队列、暂停与恢复 |
+| `input` | 附件、选区版本、插话、队列、重试、暂停与恢复 |
+| `agent-scope` | 输入授权、工具启停、任务回执、子代理权限与维护隔离 |
+| `file-leases`、`scheduler` | 跨对话文件互斥与画板写入、日志观察与定时任务 |
 | `chat` | 输入与 WebKit 消息展示 |
 | `board` | 临时构建画板前端并验证视角和会话切换 |
 | `history`、`files`、`project-stress` | 对话历史、文件浏览、多会话压力测试 |
